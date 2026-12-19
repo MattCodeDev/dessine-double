@@ -10,7 +10,9 @@ const PUBLIC = path.join(__dirname, 'public');
 const rooms = new Map(); // code -> room
 const PHASES = ['lobby', 'premise', 'drawing', 'lines', 'dubbing', 'screening'];
 const IMIT_PHASES = ['imitWord', 'imitRecord', 'imitListen'];
-const IMIT_TOTAL_ROUNDS = 20;
+const IMIT_TOTAL_ROUNDS = 20; // par défaut, l'hôte choisit dans le salon
+const IMIT_ROUND_CHOICES = [5, 10, 15, 20, 30];
+function cleanImitRounds(v) { const n = parseInt(v, 10); return IMIT_ROUND_CHOICES.includes(n) ? n : null; }
 const IMIT_WORDS = [
   'un chat qui miaule','un chien qui aboie','une sirène de pompiers','un bébé qui pleure',
   'un lion qui rugit','une poule qui caquette','un train qui démarre','un réveil qui sonne',
@@ -44,16 +46,27 @@ function clean(s, max) { return String(s == null ? '' : s).trim().slice(0, max);
 function isTesteur(name) { return String(name || '').trim().toLowerCase() === 'testeur'; }
 function cleanAvatar(a){ if(typeof a==='string' && a.startsWith('data:image/') && a.length<=80000) return a; return clean(a,4)||'🎨'; }
 function publicPlayer(p) { return { id: p.id, name: p.name, avatar: p.avatar, color: p.color, host: p.host }; }
+// Joueurs encore dans le salon. Un joueur expulsé reste en mémoire comme
+// participant fantôme de la partie en cours : la rotation des histoires ne
+// bouge pas, mais il n'apparaît plus, ne peut plus agir ni revenir.
+function activePlayers(room) { return room.players.filter(p => !p.kicked); }
+function participantPlayers(room) {
+  if (room.participantIds && room.participantIds.length)
+    return room.participantIds.map(id => room.players.find(p => p.id === id)).filter(Boolean);
+  return activePlayers(room);
+}
+function normalizedName(name) { return clean(name, 20).toLowerCase(); }
 
 
 // Rotation : histoire i créée par joueur i, dessinée par i+1, dialogues par i+2, doublée par i+3 (modulo nb joueurs).
 // 2 joueurs : alternance. Solo testeur : même joueur partout.
 const PHASE_OFFSET = { premise: 0, drawing: 1, lines: 2, dubbing: 3 };
 function assignedStory(room, player, phase) {
-  const n = room.players.length; if (!n) return null;
-  const idx = room.players.findIndex(p => p.id === player.id); if (idx < 0) return null;
+  const participants = participantPlayers(room);
+  const n = participants.length; if (!n) return null;
+  const idx = participants.findIndex(p => p.id === player.id); if (idx < 0) return null;
   const ownerIdx = ((idx - (PHASE_OFFSET[phase] || 0)) % n + n) % n;
-  const owner = room.players[ownerIdx];
+  const owner = participants[ownerIdx];
   return room.stories.find(x => x.ownerId === (owner && owner.id)) || null;
 }
 function storyDoneForPhase(room, player, phase) {
@@ -123,7 +136,7 @@ function storeDraft(room, me, phase, body) {
 }
 function applyDrafts(room, phase) {
   if (!PHASE_OFFSET.hasOwnProperty(phase)) return;
-  for (const player of room.players) {
+  for (const player of participantPlayers(room)) {
     const s = assignedStory(room, player, phase); if (!s || !s.drafts) continue;
     const draft = s.drafts[phase + ':' + player.id]; if (!draft) continue;
     if (phase === 'premise' && draft.premise) s.premise = draft.premise;
@@ -150,8 +163,9 @@ function clearDraft(room, me, phase) {
 }
 function maybeAutoAdvance(room) {
   if (!PHASE_OFFSET.hasOwnProperty(room.phase)) return false;
-  if (!room.players.length || !room.stories.length) return false;
-  if (!room.players.every(p => storyDoneForPhase(room, p, room.phase))) return false;
+  const active = participantPlayers(room).filter(p => !p.kicked);
+  if (!active.length || !room.stories.length) return false;
+  if (!active.every(p => storyDoneForPhase(room, p, room.phase))) return false;
   applyDrafts(room, room.phase);
   const i = PHASES.indexOf(room.phase);
   if (i >= 0 && i < PHASES.length - 1) { setPhase(room, PHASES[i + 1]); return true; }
@@ -159,12 +173,13 @@ function maybeAutoAdvance(room) {
 }
 function playerName(room, id) { const p = room.players.find(x => x.id === id); return p ? p.name : null; }
 
-// ----- Mode Imitation : 20 rounds, mot aléatoire, tous les 5 rounds un
+// ----- Mode Imitation : nombre de rounds choisi par l'hôte (5/10/15/20/30,
+// 20 par défaut), mot aléatoire, tous les 5 rounds un
 // joueur tiré au hasard écrit le mot. Vote pour la meilleure imitation,
 // 100 points par vote reçu, classement à la fin. Tout est forcé ici.
 function imitRanking(room) {
   const imit = room.imit || { scores: {} };
-  return room.players.map(p => ({ id: p.id, name: p.name, avatar: p.avatar, color: p.color,
+  return activePlayers(room).map(p => ({ id: p.id, name: p.name, avatar: p.avatar, color: p.color,
       points: (imit.scores && imit.scores[p.id]) || 0 }))
     .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
 }
@@ -181,9 +196,10 @@ function setupImitRound(room) {
   imit.version = token();
   imit.custom = imit.round % 5 === 0; imit.draftWord = '';
   if (imit.custom) {
-    let chooser = room.players[crypto.randomInt(room.players.length)];
-    if (room.players.length > 1 && imit.lastChooserId === chooser.id)
-      chooser = room.players[(room.players.indexOf(chooser) + 1) % room.players.length];
+    const active = activePlayers(room);
+    let chooser = active[crypto.randomInt(active.length)];
+    if (active.length > 1 && imit.lastChooserId === chooser.id)
+      chooser = active[(active.indexOf(chooser) + 1) % active.length];
     imit.chooserId = chooser.id; imit.lastChooserId = chooser.id;
     imit.word = ''; imit.wordById = null;
     setPhase(room, 'imitWord');
@@ -208,8 +224,9 @@ function awardImitVotes(room) {
   const imit = room.imit; if (!imit || imit.votesAwarded) return;
   imit.votesAwarded = true;
   const awarded = {};
-  for (const targetId of Object.values(imit.votes || {})) {
-    if (!room.players.some(p => p.id === targetId)) continue;
+  for (const [voterId, targetId] of Object.entries(imit.votes || {})) {
+    if (!activePlayers(room).some(p => p.id === voterId)) continue;
+    if (!activePlayers(room).some(p => p.id === targetId)) continue;
     imit.scores[targetId] = (imit.scores[targetId] || 0) + 100;
     awarded[targetId] = (awarded[targetId] || 0) + 100;
   }
@@ -233,7 +250,7 @@ function advanceImit(room) {
   }
   if (room.phase === 'imitListen') {
     awardImitVotes(room);
-    if (imit.round >= IMIT_TOTAL_ROUNDS) { setPhase(room, 'imitFinal'); }
+    if (imit.round >= (imit.totalRounds || room.imitRounds || IMIT_TOTAL_ROUNDS)) { setPhase(room, 'imitFinal'); }
     else { imit.round++; setupImitRound(room); }
     return true;
   }
@@ -251,19 +268,19 @@ function imitState(room, me, opts) {
   const imit = room.imit;
   const inListen = room.phase === 'imitListen';
   return {
-    round: imit.round, totalRounds: IMIT_TOTAL_ROUNDS, custom: !!imit.custom,
+    round: imit.round, totalRounds: imit.totalRounds || room.imitRounds || IMIT_TOTAL_ROUNDS, custom: !!imit.custom,
     word: room.phase === 'imitWord' ? '' : imit.word,
     wordByName: imit.wordById ? playerName(room, imit.wordById) : null,
     chooserId: imit.chooserId, chooserName: imit.chooserId ? playerName(room, imit.chooserId) : null,
     isChooser: me.id === imit.chooserId,
     myRecorded: !!imit.recordings[me.id],
     myVote: imit.votes[me.id] || null,
-    votedCount: Object.keys(imit.votes || {}).length,
+    votedCount: Object.keys(imit.votes || {}).filter(id => activePlayers(room).some(p => p.id === id)).length,
     playControl: imit.playControl || { playerId: null, playing: false, nonce: 0 },
     version: inListen ? (imit.version || null) : null,
     omitted: !!(inListen && opts.omitImitAudio),
     // Menu des cris : tous les joueurs, leur imitation du round en cours.
-    entries: (inListen && !opts.omitImitAudio) ? room.players.map(p => {
+    entries: (inListen && !opts.omitImitAudio) ? activePlayers(room).map(p => {
       const rec = imit.recordings[p.id];
       return { playerId: p.id, name: p.name, avatar: p.avatar, color: p.color,
         audio: rec ? rec.audio : null, fallbackText: rec ? rec.fallbackText : null,
@@ -280,10 +297,11 @@ function roomState(room, me, opts) {
   const dubStory = assignedStory(room, me, 'dubbing');
   const dubOwner = dubStory ? room.players.find(p => p.id === dubStory.ownerId) : null;
   const done = {};
-  for (const p of room.players) done[p.id] = room.mode === 'imitation' ? imitDone(room, p) : storyDoneForPhase(room, p, room.phase);
+  for (const p of activePlayers(room)) done[p.id] = room.mode === 'imitation' ? imitDone(room, p) : storyDoneForPhase(room, p, room.phase);
   return {
     code: room.code, phase: room.phase, mode: room.mode || 'classique', roundSeconds: room.roundSeconds,
-    phaseEndsAt: room.phaseEndsAt, players: room.players.map(publicPlayer),
+    imitRounds: room.imitRounds || IMIT_TOTAL_ROUNDS, imitRoundChoices: IMIT_ROUND_CHOICES,
+    phaseEndsAt: room.phaseEndsAt, players: activePlayers(room).map(publicPlayer),
     meId: me.id, isHost: me.host, done,
     myStory: myStory ? { ownerName: playerName(room, myStory.ownerId), premise: myStory.premise, drawing: myStory.drawing, frames: myStory.frames || [], lines: myStory.lines } : null,
     dub: (room.phase === 'dubbing' && dubStory) ? {
@@ -319,6 +337,9 @@ function dubDone(room, player) { return storyDoneForPhase(room, player, 'dubbing
 // la partie passe à l'étape suivante. Un F5 après timeout ne rouvre donc
 // jamais l'étape terminée, et aucune soumission tardive n'est acceptée.
 function expirePhaseIfNeeded(room) {
+  // Écoute et vote Imitation : aucun timer, jamais d'expiration automatique.
+  // On avance quand tout le monde a voté, ou quand l'hôte passe au round suivant.
+  if (room.phase === 'imitListen') { room.phaseEndsAt = null; return false; }
   if (IMIT_PHASES.includes(room.phase)) {
     if (!room.phaseEndsAt || Date.now() < room.phaseEndsAt) return false;
     return advanceImit(room);
@@ -339,7 +360,8 @@ function rejectIfExpired(a, phase) {
 function setPhase(room, phase) {
   room.phase = phase;
   if (phase === 'screening') { room.screeningVersion = token(); room.screeningControl = { index: 0, playing: false, startedAt: null, pausedElapsedMs: 0 }; }
-  room.phaseEndsAt = (phase === 'lobby' || phase === 'screening' || phase === 'imitFinal') ? null : Date.now() + room.roundSeconds * 1000;
+  // Pas de chrono pendant l'écoute et le vote Imitation (imitListen).
+  room.phaseEndsAt = (phase === 'lobby' || phase === 'screening' || phase === 'imitListen' || phase === 'imitFinal') ? null : Date.now() + room.roundSeconds * 1000;
 }
 
 function auth(body) {
@@ -347,13 +369,14 @@ function auth(body) {
   if (!room) return { error: 'Salon introuvable. Vérifie le code.' };
   const me = room.players.find(p => p.id === body.playerId);
   if (!me || me.tokenHash !== hash(body.token || '')) return { error: 'Joueur non reconnu.' };
+  if (me.kicked) return { error: 'Tu as été expulsé du salon par l’hôte.', kicked: true, code: room.code };
   return { room, me };
 }
 
 const api = {
   createRoom(body) {
     const name = clean(body.name, 20) || 'Joueur';
-    const room = { code: code6(), phase: 'lobby', mode: ['animation','imitation'].includes(body.mode) ? body.mode : 'classique', roundSeconds: 120, phaseEndsAt: null, players: [], stories: [], imit: null };
+    const room = { code: code6(), phase: 'lobby', mode: ['animation','imitation'].includes(body.mode) ? body.mode : 'classique', roundSeconds: 120, imitRounds: cleanImitRounds(body.imitRounds) || IMIT_TOTAL_ROUNDS, phaseEndsAt: null, players: [], stories: [], imit: null, bannedNames: [], participantIds: [] };
     const me = { id: crypto.randomUUID(), name, avatar: cleanAvatar(body.avatar),
       color: clean(body.color, 9) || '#7c3aed', host: true, tokenHash: '' };
     const t = token(); me.tokenHash = hash(t);
@@ -363,8 +386,12 @@ const api = {
   joinRoom(body) {
     const room = rooms.get(clean(body.code, 6).toUpperCase());
     if (!room) return { error: 'Salon introuvable. Vérifie le code.' };
+    const bannedByName = (room.bannedNames || []).includes(normalizedName(body.name));
+    const bannedBySession = room.players.some(p => p.kicked && p.id === body.playerId && p.tokenHash === hash(body.token || ''));
+    if (bannedByName || bannedBySession)
+      return { error: 'Tu as été expulsé de ce salon par l’hôte, tu ne peux pas y revenir.', kicked: true, code: room.code };
     if (room.phase !== 'lobby') return { error: 'La partie a déjà commencé.' };
-    if (room.players.length >= 12) return { error: 'Salon plein (12 joueurs max).' };
+    if (activePlayers(room).length >= 12) return { error: 'Salon plein (12 joueurs max).' };
     const me = { id: crypto.randomUUID(), name: clean(body.name, 20) || 'Joueur',
       avatar: cleanAvatar(body.avatar), color: clean(body.color, 9) || '#2563eb', host: false, tokenHash: '' };
     const t = token(); me.tokenHash = hash(t);
@@ -385,9 +412,56 @@ const api = {
   leaveRoom(body) {
     const a = auth(body); if (a.error) return a;
     a.room.players = a.room.players.filter(p => p.id !== a.me.id);
-    if (!a.room.players.length) rooms.delete(a.room.code);
-    else if (a.me.host) a.room.players[0].host = true;
+    if (!activePlayers(a.room).length) rooms.delete(a.room.code);
+    else if (a.me.host) activePlayers(a.room)[0].host = true;
     return { ok: true };
+  },
+  kickPlayer(body) {
+    const a = auth(body); if (a.error) return a;
+    if (!a.me.host) return { error: 'Seul l’hôte peut expulser un joueur.' };
+    const targetId = String(body.targetId || '');
+    if (targetId === a.me.id) return { error: 'Tu ne peux pas t’expulser toi-même.' };
+    const target = activePlayers(a.room).find(p => p.id === targetId);
+    if (!target) return { error: 'Joueur introuvable dans le salon.' };
+    target.kicked = true; target.host = false;
+    a.room.bannedNames = a.room.bannedNames || [];
+    const banned = normalizedName(target.name);
+    if (banned && !a.room.bannedNames.includes(banned)) a.room.bannedNames.push(banned);
+    // Son brouillon en cours ne part pas tout seul après l'expulsion.
+    for (const s of a.room.stories || []) {
+      if (!s.drafts) continue;
+      for (const key of Object.keys(s.drafts)) if (key.endsWith(':' + target.id)) delete s.drafts[key];
+    }
+    if (a.room.imit) {
+      const imit = a.room.imit;
+      delete imit.recordings[target.id];
+      delete imit.drafts[target.id];
+      delete imit.votes[target.id];
+      for (const voterId of Object.keys(imit.votes)) if (imit.votes[voterId] === target.id) delete imit.votes[voterId];
+      delete imit.scores[target.id];
+      if (imit.playControl && imit.playControl.playerId === target.id) {
+        imit.playControl.playing = false;
+        imit.playControl.nonce = (imit.playControl.nonce || 0) + 1;
+      }
+      imit.version = token();
+      if (a.room.phase === 'imitWord' && imit.chooserId === target.id) {
+        const active = activePlayers(a.room);
+        const chooser = active[crypto.randomInt(active.length)];
+        imit.chooserId = chooser.id; imit.lastChooserId = chooser.id;
+        imit.word = ''; imit.wordById = null; imit.draftWord = '';
+        setPhase(a.room, 'imitWord');
+      } else if (a.room.phase === 'imitRecord' &&
+          activePlayers(a.room).every(p => imit.recordings[p.id])) {
+        advanceImit(a.room);
+      } else if (a.room.phase === 'imitListen' && activePlayers(a.room).length &&
+          activePlayers(a.room).every(p => imit.votes[p.id])) {
+        advanceImit(a.room);
+      }
+    }
+    // Classique/Animation : si l'expulsé était le seul à ne pas avoir fini,
+    // la manche avance tout seule au lieu de rester bloquée.
+    maybeAutoAdvance(a.room);
+    return { state: roomState(a.room, a.me) };
   },
   setMode(body) {
     const a = auth(body); if (a.error) return a;
@@ -403,23 +477,39 @@ const api = {
     if (Number.isFinite(secs)) a.room.roundSeconds = Math.min(600, Math.max(15, secs));
     return { state: roomState(a.room, a.me) };
   },
+  setImitRounds(body) {
+    const a = auth(body); if (a.error) return a;
+    if (!a.me.host) return { error: 'Seul l’hôte peut choisir le nombre de manches.' };
+    if (a.room.phase !== 'lobby') return { error: 'Le nombre de manches se choisit dans le salon, avant de lancer.' };
+    const n = cleanImitRounds(body.imitRounds != null ? body.imitRounds : body.totalRounds);
+    if (n) a.room.imitRounds = n;
+    return { state: roomState(a.room, a.me) };
+  },
   startGame(body) {
     const a = auth(body); if (a.error) return a;
     if (!a.me.host) return { error: 'Seul l’hôte peut lancer la partie.' };
-    if (a.room.players.length < 2 && !isTesteur(a.me.name)) return { error: 'En attente d’autres joueurs, minimum 2 pour lancer la partie.' };
-    const secs = parseInt(body.seconds != null ? body.seconds : body.roundSeconds, 10);
-    if (Number.isFinite(secs)) a.room.roundSeconds = Math.min(600, Math.max(15, secs));
+    if (activePlayers(a.room).length < 2 && !isTesteur(a.me.name)) return { error: 'En attente d’autres joueurs, minimum 2 pour lancer la partie.' };
+    if (a.room.mode === 'imitation') {
+      // En Imitation, l'hôte choisit le nombre de manches, pas le temps.
+      const n = cleanImitRounds(body.imitRounds != null ? body.imitRounds : body.totalRounds);
+      if (n) a.room.imitRounds = n;
+    } else {
+      const secs = parseInt(body.seconds != null ? body.seconds : body.roundSeconds, 10);
+      if (Number.isFinite(secs)) a.room.roundSeconds = Math.min(600, Math.max(15, secs));
+    }
     if (a.room.mode === 'imitation') {
       a.room.stories = [];
-      a.room.imit = { round: 1, word: '', wordById: null, chooserId: null, lastChooserId: null,
+      a.room.imit = { round: 1, totalRounds: a.room.imitRounds || IMIT_TOTAL_ROUNDS, word: '', wordById: null, chooserId: null, lastChooserId: null,
         custom: false, recordings: {}, votes: {}, drafts: {}, scores: {}, history: [],
         votesAwarded: false, version: null, playControl: { playerId: null, playing: false, nonce: 0 } };
-      for (const p of a.room.players) a.room.imit.scores[p.id] = 0;
+      a.room.participantIds = activePlayers(a.room).map(p => p.id);
+      for (const p of activePlayers(a.room)) a.room.imit.scores[p.id] = 0;
       setupImitRound(a.room);
       return { state: roomState(a.room, a.me) };
     }
     a.room.imit = null;
-    a.room.stories = a.room.players.map(p => ({ ownerId: p.id, premise: '', drawing: null, frames: [], lines: [], recordings: {}, credits: {}, drafts: {} }));
+    a.room.participantIds = activePlayers(a.room).map(p => p.id);
+    a.room.stories = activePlayers(a.room).map(p => ({ ownerId: p.id, premise: '', drawing: null, frames: [], lines: [], recordings: {}, credits: {}, drafts: {} }));
     setPhase(a.room, 'premise');
     return { state: roomState(a.room, a.me) };
   },
@@ -440,7 +530,7 @@ const api = {
     const a = auth(body); if (a.error) return a;
     if (!a.me.host) return { error: 'Seul l’hôte peut relancer.' };
     if (a.room.phase !== 'screening' && a.room.phase !== 'imitFinal') return { error: 'On ne repart au salon qu’après la projection ou le classement.' };
-    a.room.stories = []; a.room.imit = null; setPhase(a.room, 'lobby');
+    a.room.stories = []; a.room.imit = null; a.room.participantIds = []; setPhase(a.room, 'lobby');
     return { state: roomState(a.room, a.me) };
   },
   screeningPlay(body) {
@@ -600,17 +690,24 @@ const api = {
       audio: audio || (prev ? prev.audio : null),
       fallbackText: fallbackText || (prev ? prev.fallbackText : null) };
     delete a.room.imit.drafts[a.me.id];
-    if (a.room.players.every(p => a.room.imit.recordings[p.id])) advanceImit(a.room);
+    if (activePlayers(a.room).every(p => a.room.imit.recordings[p.id])) advanceImit(a.room);
     return { state: roomState(a.room, a.me) };
   },
   voteImit(body) {
     const a = auth(body); if (a.error) return a;
-    const expired = rejectIfExpired(a, 'imitListen'); if (expired) return expired;
+    // Aucun timer au vote : un vote n'est jamais refusé pour temps écoulé.
     if (a.room.phase !== 'imitListen' || !a.room.imit) return { state: roomState(a.room, a.me) };
     const targetId = String(body.targetId || '');
-    if (!a.room.players.some(p => p.id === targetId)) return { error: 'Joueur introuvable.' };
-    if (targetId === a.me.id && a.room.players.length > 1) return { error: 'Vote pour un autre joueur que toi.' };
+    if (!activePlayers(a.room).some(p => p.id === targetId)) return { error: 'Joueur introuvable.' };
+    if (targetId === a.me.id && activePlayers(a.room).length > 1) return { error: 'Vote pour un autre joueur que toi.' };
     a.room.imit.votes[a.me.id] = targetId;
+    // Tout le monde a voté : round suivant tout seul, sans attendre l'hôte.
+    // Sinon on reste en écoute/vote, sans chrono, jusqu'au dernier vote ou
+    // jusqu'à ce que l'hôte passe au round suivant.
+    if (activePlayers(a.room).every(p => a.room.imit.votes[p.id])) {
+      advanceImit(a.room);
+      return { state: roomState(a.room, a.me) };
+    }
     return { state: roomState(a.room, a.me, { omitImitAudio: true }) };
   },
   imitPlay(body) {
@@ -618,7 +715,7 @@ const api = {
     if (a.room.phase !== 'imitListen' || !a.room.imit) return { error: 'Pas en écoute des imitations.' };
     if (!a.me.host) return { error: 'Seul l’hôte peut appuyer sur Play.' };
     const targetId = String(body.targetId || '');
-    if (!a.room.players.some(p => p.id === targetId)) return { error: 'Joueur introuvable.' };
+    if (!activePlayers(a.room).some(p => p.id === targetId)) return { error: 'Joueur introuvable.' };
     const c = a.room.imit.playControl || (a.room.imit.playControl = { playerId: null, playing: false, nonce: 0 });
     c.playerId = targetId; c.playing = true; c.nonce = (c.nonce || 0) + 1;
     return { state: roomState(a.room, a.me, { omitImitAudio: true }) };

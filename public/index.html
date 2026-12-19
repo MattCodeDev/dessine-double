@@ -101,6 +101,22 @@
   #previewImg,.anim-img,.screen-img,.screen img { width:100%; border:4px solid #8b5cf6 !important; border-radius:22px !important;
     background:#fff; box-shadow:0 6px 0 rgba(76,29,149,.28); }
   .tools { display:flex; flex-wrap:wrap; gap:9px; align-items:center; margin:14px 0; }
+  .palette { margin:14px 0; padding:14px; border:3px solid #ede9fe; border-radius:22px; background:#faf9ff; }
+  .palette-head { display:flex; align-items:center; gap:12px; margin-bottom:12px; }
+  .current-color { width:52px; height:52px; border:4px solid #fff; border-radius:16px; background:#111827;
+    box-shadow:0 0 0 2px #cbd5e1,0 4px 10px rgba(30,27,75,.2); }
+  .color-name { font-weight:900; color:#4c1d95; }
+  .color-hex { color:#64748b; font-weight:800; text-transform:uppercase; }
+  .swatches { display:grid; grid-template-columns:repeat(auto-fill,minmax(42px,1fr)); gap:9px; }
+  .recent-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+  .recent-row .swatch { width:34px; height:34px; }
+  .size-presets { display:flex; gap:7px; align-items:center; }
+  .size-dot { width:42px; height:42px; border:3px solid #ddd6fe; border-radius:50%; background:#fff; cursor:pointer;
+    display:inline-flex; align-items:center; justify-content:center; }
+  .size-dot i { display:block; border-radius:50%; background:#4c1d95; }
+  .size-dot.sel { border-color:#ff5da8; background:#fff1f7; }
+  .time-presets { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+  .time-presets .tool.sel { border-color:#ff5da8; background:#fff1f7; }
   .swatch { width:42px; height:42px; padding:0; border:4px solid #fff; border-radius:50%; cursor:pointer;
     box-shadow:0 0 0 2px #cbd5e1,0 4px 8px rgba(30,27,75,.18); }
   .swatch.sel { box-shadow:0 0 0 4px #ff5da8,0 0 0 7px #ffe45e; transform:scale(1.13); }
@@ -177,7 +193,7 @@ let pendingRecordings = {}; // index -> dataURL en attente de réécoute/envoi
 let activeRecording = false;
 let activeRecorderStop = null; // arrêt + envoi automatique de l'enregistrement en cours
 let draftProvider = null; // fonction qui renvoie le travail en cours de la manche
-let draftTimer = null, draftSyncTimer = null, autoValidatedFor = null;
+let draftTimer = null, draftSyncTimer = null, autoValidatedFor = null, lobbySecsDraft = null;
 function micGainPercent() {
   const v = parseInt(localStorage.getItem('dd-mic-gain'), 10);
   return isNaN(v) ? 100 : Math.min(200, Math.max(0, v));
@@ -430,10 +446,12 @@ function renderLobby() {
     <p class="hint" style="text-align:center">Donne ce code à tes amis (2 à 12 joueurs).</p>
     ${!canStart ? '<p class="hint" style="text-align:center;font-weight:bold;color:#b45309">En attente d’autres joueurs, minimum 2</p>' : ''}
     ${playersHtml(false)}
-    ${state.isHost ? `<label for="secs">Temps par manche (secondes)</label>
-      <input type="text" id="secs" inputmode="numeric" value="${state.roundSeconds}">
+    ${state.isHost ? `<label for="secs">Temps par manche</label>
+      <div class="time-presets">${[30,60,90,120,180,300].map(v=>`<button type="button" class="tool time-preset${(lobbySecsDraft||state.roundSeconds)===v?' sel':''}" data-secs="${v}">${v>=60?(v/60)+' min':v+' s'}</button>`).join('')}</div>
+      <input type="number" id="secs" inputmode="numeric" min="15" max="600" step="5" value="${lobbySecsDraft||state.roundSeconds}">
+      <p class="hint" id="secsHint" style="text-align:center">Temps choisi : ${lobbySecsDraft||state.roundSeconds} secondes par manche</p>
       <button class="btn btn-green" id="start" ${!canStart ? 'disabled' : ''}>▶️ Lancer la partie (${state.players.length} joueur${state.players.length>1?'s':''})</button>`
-      : '<p class="hint" style="text-align:center">En attente que l’hôte lance la partie…</p>'}
+      : `<p class="hint" style="text-align:center">Temps par manche : <b>${state.roundSeconds} secondes</b><br>En attente que l’hôte lance la partie…</p>`}
     <button class="btn btn-grey" id="leave">Quitter le salon</button>
   </div>`;
   document.getElementById('copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(state.code);
@@ -441,10 +459,26 @@ function renderLobby() {
     try { await api('leaveRoom'); } catch(e){}
     me = null; localStorage.removeItem('dd-me'); clearInterval(pollTimer); renderHome();
   };
+  const secsInput = document.getElementById('secs');
+  async function saveSecs(v) {
+    lobbySecsDraft = Math.min(600, Math.max(15, parseInt(v,10) || 120));
+    if (secsInput) secsInput.value = lobbySecsDraft;
+    const hint = document.getElementById('secsHint');
+    if (hint) hint.textContent = 'Temps choisi : ' + lobbySecsDraft + ' secondes par manche';
+    document.querySelectorAll('.time-preset').forEach(b => b.classList.toggle('sel', +b.dataset.secs === lobbySecsDraft));
+    try { state = (await api('setRoundSeconds', { seconds: lobbySecsDraft })).state; } catch(e){ showError(e.message); }
+  }
+  document.querySelectorAll('.time-preset').forEach(b => b.onclick = () => saveSecs(b.dataset.secs));
+  if (secsInput) {
+    secsInput.addEventListener('input', () => { lobbySecsDraft = parseInt(secsInput.value,10) || lobbySecsDraft; });
+    secsInput.addEventListener('change', () => saveSecs(secsInput.value));
+  }
   const start = document.getElementById('start');
   if (start) start.onclick = async () => {
-    try { await api('setRoundSeconds', { seconds: document.getElementById('secs').value });
-      state = (await api('startGame')).state; render(true);
+    try {
+      const secs = Math.min(600, Math.max(15, parseInt(secsInput && secsInput.value,10) || lobbySecsDraft || state.roundSeconds || 120));
+      lobbySecsDraft = secs;
+      state = (await api('startGame', { seconds: secs })).state; render(true);
     } catch(e){ showError(e.message); }
   };
 }
@@ -491,14 +525,28 @@ function renderDrawing() {
     <img id="previewImg" style="display:none;width:100%;aspect-ratio:4/3;object-fit:fill;border:3px solid #c7d2fe;border-radius:16px;background:#fff">
     <div class="canvas-wrap" id="canvasWrap"><img class="onion" id="onion" style="display:none"><canvas id="draw" width="800" height="600"></canvas></div>`
     : '<canvas id="draw" width="800" height="600"></canvas>'}
-    <div class="tools" id="colors"></div>
+    <div class="palette">
+      <div class="palette-head">
+        <div class="current-color" id="currentColor"></div>
+        <div><div class="color-name">Couleur choisie</div><div class="color-hex" id="colorHex">#111827</div></div>
+        <label class="tool" id="paletteBtn" title="Palette de couleurs" style="margin-left:auto;background:conic-gradient(#ef4444,#facc15,#22c55e,#06b6d4,#2563eb,#a855f7,#ec4899,#ef4444);color:#fff;text-shadow:0 1px 3px #000;cursor:pointer">🎨 Libre<input type="color" id="colorPicker" value="#111827" style="opacity:0;width:1px;height:1px;position:absolute"></label>
+      </div>
+      <div class="swatches" id="colors"></div>
+      <div class="recent-row" id="recentColors"></div>
+    </div>
     <div class="tools">
       <button class="tool sel" id="brush">🖌️ Pinceau</button>
       <button class="tool" id="fill">🪣 Pot</button>
+      <button class="tool" id="pipette">💧 Pipette</button>
       <button class="tool" id="eraser">🧽 Gomme</button>
-      <input type="range" id="size" min="2" max="40" value="8">
       <button class="tool" id="undo">↩️ Annuler</button>
       <button class="tool" id="clear">🗑️ Tout effacer</button>
+    </div>
+    <div class="tools">
+      <b style="color:#6d28d9">Taille</b>
+      <div class="size-presets">${[3,6,10,18,30].map(v=>`<button type="button" class="size-dot${v===10?' sel':''}" data-size="${v}" title="Taille ${v}"><i style="width:${Math.min(26,v+4)}px;height:${Math.min(26,v+4)}px"></i></button>`).join('')}</div>
+      <input type="range" id="size" min="2" max="60" value="10">
+      <b id="sizeVal" style="color:#6d28d9">10</b>
     </div>
     <button class="btn btn-green" id="send">${isAnim ? 'Valider mon animation' : 'Valider mon dessin'}</button>
     ${hostNext('➡️ Manche suivante : les dialogues')}`);
@@ -588,26 +636,50 @@ function initCanvas(isAnim) {
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   let color = '#111827', tool = 'brush', drawing = false, last = null;
   const history = [];
-  const colors = ['#111827','#ef4444','#f97316','#facc15','#22c55e','#06b6d4','#2563eb','#a855f7','#ec4899','#92400e','#ffffff'];
+  const colors = ['#000000','#374151','#6b7280','#9ca3af','#d1d5db','#ffffff',
+    '#7f1d1d','#dc2626','#ef4444','#f87171','#fb923c','#f97316',
+    '#facc15','#fde047','#a3e635','#22c55e','#16a34a','#065f46',
+    '#2dd4bf','#06b6d4','#38bdf8','#2563eb','#1e3a8a','#4f46e5',
+    '#a855f7','#7c3aed','#ec4899','#f472b6','#fbcfe8','#92400e',
+    '#b45309','#d97706','#fbbf24','#fef3c7','#78350f','#451a03'];
+  let recent = [];
+  try { recent = JSON.parse(localStorage.getItem('dd-recent-colors') || '[]').slice(0,8); } catch(e){}
   const zone = document.getElementById('colors');
-  zone.innerHTML = colors.map(col => `<button class="swatch ${col===color?'sel':''}" data-col="${col}" style="background:${col}"></button>`).join('')
-    + '<label class="swatch" id="paletteBtn" title="Palette de couleurs" style="background:conic-gradient(#ef4444,#facc15,#22c55e,#06b6d4,#2563eb,#a855f7,#ec4899,#ef4444);display:inline-flex;align-items:center;justify-content:center;cursor:pointer"><input type="color" id="colorPicker" value="#111827" style="opacity:0;width:42px;height:42px;cursor:pointer"></label>';
-  zone.querySelectorAll('.swatch[data-col]').forEach(b => b.onclick = () => {
-    color = b.dataset.col; if (tool === 'eraser') setTool('brush');
-    zone.querySelectorAll('.swatch').forEach(x => x.classList.toggle('sel', x === b));
+  zone.innerHTML = colors.map(col => `<button type="button" class="swatch ${col===color?'sel':''}" data-col="${col}" title="${col}" style="background:${col}"></button>`).join('');
+  function renderRecent() {
+    const row = document.getElementById('recentColors');
+    row.innerHTML = recent.length ? '<b style="color:#6d28d9">Récentes</b>' + recent.map(col=>`<button type="button" class="swatch" data-recent="${col}" title="${col}" style="background:${col}"></button>`).join('') : '';
+    row.querySelectorAll('[data-recent]').forEach(b => b.onclick = () => chooseColor(b.dataset.recent));
+  }
+  function chooseColor(col) {
+    color = col.toLowerCase();
+    if (tool === 'eraser' || tool === 'pipette') setTool('brush');
+    zone.querySelectorAll('.swatch').forEach(x => x.classList.toggle('sel', x.dataset.col === color));
     const picker = document.getElementById('colorPicker'); if (picker) picker.value = color;
-  });
+    const cur = document.getElementById('currentColor'); if (cur) cur.style.background = color;
+    const hex = document.getElementById('colorHex'); if (hex) hex.textContent = color;
+    recent = [color, ...recent.filter(x => x !== color)].slice(0,8);
+    localStorage.setItem('dd-recent-colors', JSON.stringify(recent));
+    renderRecent();
+  }
+  zone.querySelectorAll('.swatch[data-col]').forEach(b => b.onclick = () => chooseColor(b.dataset.col));
   const picker = document.getElementById('colorPicker');
-  if (picker) picker.addEventListener('input', () => {
-    color = picker.value; if (tool === 'eraser') setTool('brush');
-    zone.querySelectorAll('.swatch').forEach(x => x.classList.toggle('sel', x.id === 'paletteBtn'));
-    document.getElementById('paletteBtn').style.background = color;
-  });
+  if (picker) picker.addEventListener('input', () => chooseColor(picker.value));
   function setTool(t){ tool = t;
-    ['brush','fill','eraser'].forEach(id => document.getElementById(id).classList.toggle('sel', id === t)); }
+    ['brush','fill','pipette','eraser'].forEach(id => { const el=document.getElementById(id); if(el) el.classList.toggle('sel', id === t); }); }
   document.getElementById('brush').onclick = () => setTool('brush');
   document.getElementById('fill').onclick = () => setTool('fill');
+  document.getElementById('pipette').onclick = () => setTool('pipette');
   document.getElementById('eraser').onclick = () => setTool('eraser');
+  const sizeInput = document.getElementById('size');
+  function syncSize(v) {
+    sizeInput.value = v;
+    document.getElementById('sizeVal').textContent = v;
+    document.querySelectorAll('.size-dot').forEach(b => b.classList.toggle('sel', +b.dataset.size === +v));
+  }
+  sizeInput.addEventListener('input', () => syncSize(sizeInput.value));
+  document.querySelectorAll('.size-dot').forEach(b => b.onclick = () => syncSize(b.dataset.size));
+  renderRecent();
   document.getElementById('clear').onclick = () => { push(); if (isAnim) ctx.clearRect(0,0,c.width,c.height); else { ctx.fillStyle='#fff'; ctx.fillRect(0,0,c.width,c.height); } queueDraftSync(); };
   document.getElementById('undo').onclick = () => {
     const prev = history.pop(); if (!prev) return;
@@ -633,7 +705,16 @@ function initCanvas(isAnim) {
     ctx.putImageData(img,0,0);
   }
   c.addEventListener('pointerdown', e => { e.preventDefault(); c.setPointerCapture(e.pointerId);
-    push(); const p = pos(e);
+    const p = pos(e);
+    if (tool === 'pipette') {
+      const px = Math.max(0, Math.min(c.width-1, Math.floor(p.x)));
+      const py = Math.max(0, Math.min(c.height-1, Math.floor(p.y)));
+      const d = ctx.getImageData(px, py, 1, 1).data;
+      const picked = d[3] < 10 ? '#ffffff' : '#' + [d[0],d[1],d[2]].map(v=>v.toString(16).padStart(2,'0')).join('');
+      chooseColor(picked);
+      return;
+    }
+    push();
     if (tool === 'fill') { floodFill(p.x, p.y, color); return; }
     drawing = true; last = p;
     ctx.globalCompositeOperation = (isAnim && tool === 'eraser') ? 'destination-out' : 'source-over';

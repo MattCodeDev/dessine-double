@@ -168,13 +168,37 @@ let me = JSON.parse(localStorage.getItem('dd-me') || 'null'); // {code, playerId
 let state = null, lastPhase = null, pollTimer = null, timerTicker = null, pollFails = 0, expiredRefreshFor = null;
 let chosenAvatar = '🦊';
 let chosenMode = 'classique';
-let animFrames = [], animIdx = 0, animTimer = null, animPlaying = false, screenTimers = [];
+let animFrames = [], animFrameInk = [], animIdx = 0, animTimer = null, animPlaying = false, screenTimers = [];
 const FRAME_MS = 300; // durée d'une feuille à la projection
 let screeningPlayers = [];
 let lastScreeningSig = null;
 function screeningSig() { const c = state && state.screeningControl; return c ? [c.index, c.playing, c.startedAt, c.pausedElapsedMs].join('|') : ''; }
 let pendingRecordings = {}; // index -> dataURL en attente de réécoute/envoi
 let activeRecording = false;
+let activeRecorderStop = null; // arrêt + envoi automatique de l'enregistrement en cours
+let draftProvider = null; // fonction qui renvoie le travail en cours de la manche
+let draftTimer = null, draftSyncTimer = null, autoValidatedFor = null;
+function micGainPercent() {
+  const v = parseInt(localStorage.getItem('dd-mic-gain'), 10);
+  return isNaN(v) ? 100 : Math.min(200, Math.max(0, v));
+}
+function queueDraftSync() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(syncDraft, 700);
+}
+async function syncDraft() {
+  if (!me || !state || !draftProvider) return;
+  if (!['premise','drawing','lines','dubbing'].includes(state.phase)) return;
+  if (state.phaseEndsAt && Date.now() >= state.phaseEndsAt) return;
+  let payload = null;
+  try { payload = draftProvider(); } catch(e) { payload = null; }
+  if (!payload) return;
+  try { await api('saveDraft', Object.assign({ phase: state.phase }, payload)); } catch(e) {}
+}
+function startDraftSync() {
+  clearInterval(draftSyncTimer);
+  draftSyncTimer = setInterval(syncDraft, 2500);
+}
 function formatSeconds(sec) {
   return sec.toFixed(1).replace('.', ',').replace(',0', '');
 }
@@ -265,6 +289,7 @@ let pollInFlight = false;
 function startPolling() {
   clearInterval(pollTimer);
   startTimerTicker();
+  startDraftSync();
   pollTimer = setInterval(async () => {
     if (!me || pollInFlight) return;
     pollInFlight = true;
@@ -291,11 +316,40 @@ function startTimerTicker() {
     if (t && state && state.phaseEndsAt) t.innerHTML = timerHtml();
     // Temps écoulé : on demande tout de suite l'état au serveur, qui fait
     // passer à l'étape suivante. Pas de canvas redessinable après timeout.
+    // Juste avant la fin du temps : on valide tout seul le travail commencé,
+    // pour ne pas rendre un dessin vide. Le brouillon déjà synchronisé couvre
+    // aussi le cas où l'hôte passe à la suite sans prévenir.
+    if (state && state.phaseEndsAt && ['premise','drawing','lines','dubbing'].includes(state.phase)) {
+      const leftMs = state.phaseEndsAt - Date.now();
+      if (leftMs <= 3000 && leftMs > 0 && autoValidatedFor !== state.phaseEndsAt) {
+        autoValidatedFor = state.phaseEndsAt;
+        autoValidateCurrent();
+      }
+    }
     if (state && state.phaseEndsAt && Date.now() >= state.phaseEndsAt && expiredRefreshFor !== state.phaseEndsAt) {
       expiredRefreshFor = state.phaseEndsAt;
       api('getState').then(d => { state = d.state; render(true); }).catch(() => {});
     }
   }, 250);
+}
+async function autoValidateCurrent() {
+  if (!state) return;
+  // Enregistrement en cours : on l'arrête et on l'envoie tout seul.
+  if (activeRecording && activeRecorderStop) { activeRecorderStop(); return; }
+  await syncDraft();
+  if (!draftProvider) return;
+  let payload = null;
+  try { payload = draftProvider(); } catch(e) { payload = null; }
+  if (!payload) return;
+  const action = { premise:'submitPremise', drawing:'submitDrawing', lines:'submitLines' }[state.phase];
+  if (action) {
+    try { state = (await api(action, payload)).state; render(true); } catch(e) {}
+  } else if (state.phase === 'dubbing' && Array.isArray(payload.recordings)) {
+    for (const rec of payload.recordings) {
+      try { state = (await api('submitRecording', rec)).state; } catch(e) {}
+    }
+    render(true);
+  }
 }
 function timerHtml() {
   if (!state.phaseEndsAt) return '';
@@ -359,6 +413,7 @@ function render(force) {
   screenTimers.forEach(t => clearInterval(t)); screenTimers = [];
   stopScreeningPlayers();
   frameRegistry = [];
+  draftProvider = null;
   lastPhase = state.phase;
   ({ lobby:renderLobby, premise:renderPremise, drawing:renderDrawing,
      lines:renderLines, dubbing:renderDubbing, screening:renderScreening }[state.phase] || renderHome)();
@@ -406,6 +461,11 @@ function renderPremise() {
     <textarea id="premise" rows="3" maxlength="300" placeholder="Il était une fois…">${esc(state.myStory ? state.myStory.premise : '')}</textarea>
     <button class="btn btn-green" id="send">Valider mon histoire</button>
     ${hostNext('➡️ Manche suivante : le dessin')}`);
+  draftProvider = () => {
+    const v = document.getElementById('premise').value.trim();
+    return v ? { premise: v } : null;
+  };
+  document.getElementById('premise').addEventListener('input', queueDraftSync);
   document.getElementById('send').onclick = async () => {
     try { state = (await api('submitPremise', { premise: document.getElementById('premise').value })).state;
       showError(''); if (state.phase !== 'premise') return render(true); document.getElementById('send').textContent = '✅ Envoyé ! En attente des autres…';
@@ -444,6 +504,16 @@ function renderDrawing() {
     ${hostNext('➡️ Manche suivante : les dialogues')}`);
   const ctl = initCanvas(isAnim);
   if (isAnim) initAnimation(ctl);
+  draftProvider = () => {
+    if (isAnim) {
+      saveCurrentFrame(ctl);
+      const hasDrawing = animFrameInk.some(Boolean);
+      if (!hasDrawing) return null;
+      return { frames: animFrames.map(f => f || blankFrame()), hasDrawing: true };
+    }
+    if (!ctl.hasInk()) return null;
+    return { drawing: ctl.exportData(), hasDrawing: true };
+  };
   document.getElementById('send').onclick = async () => {
     try {
       let payload;
@@ -461,10 +531,11 @@ function blankFrame() {
   const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,800,600);
   return c.toDataURL('image/jpeg', 0.85);
 }
-function saveCurrentFrame(ctl) { animFrames[animIdx] = ctl.exportData(); }
+function saveCurrentFrame(ctl) { animFrames[animIdx] = ctl.exportData(); animFrameInk[animIdx] = ctl.hasInk(); }
 function initAnimation(ctl) {
   const saved = (state.myStory && state.myStory.frames && state.myStory.frames.length) ? state.myStory.frames : null;
   animFrames = saved ? saved.slice(0, 50) : [null];
+  animFrameInk = animFrames.map(() => !!saved);
   animIdx = 0; animPlaying = false; clearTimeout(animTimer);
   const count = document.getElementById('frameCount');
   const onion = document.getElementById('onion');
@@ -486,12 +557,12 @@ function initAnimation(ctl) {
   document.getElementById('addFrame').onclick = () => {
     stopPreview(); saveCurrentFrame(ctl);
     if (animFrames.length >= 50) return showError('50 feuilles maximum.');
-    animFrames.splice(animIdx + 1, 0, null); animIdx++; show();
+    animFrames.splice(animIdx + 1, 0, null); animFrameInk.splice(animIdx + 1, 0, false); animIdx++; show();
   };
   document.getElementById('delFrame').onclick = () => {
     stopPreview();
-    if (animFrames.length <= 1) { animFrames = [null]; animIdx = 0; }
-    else { animFrames.splice(animIdx, 1); animIdx = Math.min(animIdx, animFrames.length - 1); }
+    if (animFrames.length <= 1) { animFrames = [null]; animFrameInk = [false]; animIdx = 0; }
+    else { animFrames.splice(animIdx, 1); animFrameInk.splice(animIdx, 1); animIdx = Math.min(animIdx, animFrames.length - 1); }
     show();
   };
   document.getElementById('preview').onclick = () => {
@@ -537,7 +608,7 @@ function initCanvas(isAnim) {
   document.getElementById('brush').onclick = () => setTool('brush');
   document.getElementById('fill').onclick = () => setTool('fill');
   document.getElementById('eraser').onclick = () => setTool('eraser');
-  document.getElementById('clear').onclick = () => { push(); if (isAnim) ctx.clearRect(0,0,c.width,c.height); else { ctx.fillStyle='#fff'; ctx.fillRect(0,0,c.width,c.height); } };
+  document.getElementById('clear').onclick = () => { push(); if (isAnim) ctx.clearRect(0,0,c.width,c.height); else { ctx.fillStyle='#fff'; ctx.fillRect(0,0,c.width,c.height); } queueDraftSync(); };
   document.getElementById('undo').onclick = () => {
     const prev = history.pop(); if (!prev) return;
     const img = new Image(); img.onload = () => { ctx.clearRect(0,0,c.width,c.height); ctx.drawImage(img,0,0); };
@@ -572,7 +643,7 @@ function initCanvas(isAnim) {
   });
   c.addEventListener('pointermove', e => { if (!drawing) return; e.preventDefault();
     const p = pos(e); ctx.beginPath(); ctx.moveTo(last.x,last.y); ctx.lineTo(p.x,p.y); ctx.stroke(); last = p; });
-  ['pointerup','pointercancel'].forEach(ev => c.addEventListener(ev, () => drawing = false));
+  ['pointerup','pointercancel'].forEach(ev => c.addEventListener(ev, () => { drawing = false; queueDraftSync(); }));
   return {
     exportData() {
       if (!isAnim) return c.toDataURL('image/png');
@@ -580,6 +651,16 @@ function initCanvas(isAnim) {
       const x = t.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,t.width,t.height);
       x.drawImage(c,0,0);
       return t.toDataURL('image/jpeg', 0.85);
+    },
+    hasInk() {
+      // Vraiment rien de dessiné : fond blanc uni, aucun pixel coloré ou sombre.
+      try {
+        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        for (let i = 0; i < d.length; i += 16) {
+          if (d[i + 3] > 10 && (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245)) return true;
+        }
+      } catch(e) { return true; }
+      return false;
     },
     loadFrame(data) {
       history.length = 0;
@@ -631,14 +712,17 @@ function renderLines() {
     <button class="btn btn-green" id="send">Valider mes dialogues</button>
     ${hostNext('➡️ Manche suivante : le doublage')}`);
   startAnimImgs();
+  const collectLines = () => [...document.querySelectorAll('.line-row')].map(r => ({
+    character: r.querySelector('.l-char').value, text: r.querySelector('.l-text').value,
+    direction: r.querySelector('.l-dir').value })).filter(l => l.text.trim());
+  draftProvider = () => { const lines = collectLines(); return lines.length ? { lines } : null; };
+  document.getElementById('rows').addEventListener('input', queueDraftSync);
   document.getElementById('add').onclick = () => {
     const rows = document.getElementById('rows');
     if (rows.children.length < 6) rows.insertAdjacentHTML('beforeend', lineRow());
   };
   document.getElementById('send').onclick = async () => {
-    const lines = [...document.querySelectorAll('.line-row')].map(r => ({
-      character: r.querySelector('.l-char').value, text: r.querySelector('.l-text').value,
-      direction: r.querySelector('.l-dir').value })).filter(l => l.text.trim());
+    const lines = collectLines();
     try { state = (await api('submitLines', { lines })).state;
       document.getElementById('send').textContent = '✅ Envoyé ! Tu peux encore modifier.';
     } catch(e){ showError(e.message); }
@@ -666,6 +750,17 @@ function renderDubbing() {
       </div>`).join('') : '<p>Aucune réplique à doubler.</p>'}</div>
     <p class="hint">Le micro demande un site en HTTPS et ton autorisation. Si ça bloque, utilise le texte.</p>
     ${hostNext('🎬 Projection finale !')}`);
+  draftProvider = () => {
+    const recordings = [];
+    Object.keys(pendingRecordings).forEach(k => recordings.push({ index: +k, audio: pendingRecordings[k] }));
+    app.querySelectorAll('.fallback').forEach(inp => {
+      const txt = inp.value.trim();
+      if (txt && !recordings.some(r => r.index === +inp.dataset.i))
+        recordings.push({ index: +inp.dataset.i, fallbackText: txt });
+    });
+    return recordings.length ? { recordings } : null;
+  };
+  app.querySelectorAll('.fallback').forEach(inp => inp.addEventListener('input', queueDraftSync));
   app.querySelectorAll('.sendText').forEach(b => b.onclick = async () => {
     const i = +b.dataset.i;
     const txt = app.querySelector(`.fallback[data-i="${i}"]`).value.trim();
@@ -790,10 +885,33 @@ async function recordLine(btn, index) {
     }
   }
   const mime = pickMimeType();
-  let rec;
-  try { rec = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 96000 }) : new MediaRecorder(stream); }
-  catch(e) { try { rec = new MediaRecorder(stream); } catch(e2) {
+  // Volume du micro réglable jusqu'à 200 % : gain WebAudio avant l'enregistrement,
+  // compresseur doux pour éviter le grésillement quand on pousse le volume.
+  let recordStream = stream, gainCtx = null;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      gainCtx = new AC();
+      const src = gainCtx.createMediaStreamSource(stream);
+      const gain = gainCtx.createGain();
+      gain.gain.value = micGainPercent() / 100;
+      const comp = gainCtx.createDynamicsCompressor();
+      comp.threshold.value = -6; comp.knee.value = 18; comp.ratio.value = 8;
+      comp.attack.value = 0.003; comp.release.value = 0.2;
+      const dest = gainCtx.createMediaStreamDestination();
+      src.connect(gain); gain.connect(comp); comp.connect(dest);
+      recordStream = dest.stream;
+      if (gainCtx.state === 'suspended') await gainCtx.resume();
+    }
+  } catch(e) { recordStream = stream; gainCtx = null; }
+  const stopAll = () => {
     stream.getTracks().forEach(t => t.stop());
+    if (gainCtx) { try { gainCtx.close(); } catch(e){} gainCtx = null; }
+  };
+  let rec;
+  try { rec = mime ? new MediaRecorder(recordStream, { mimeType: mime, audioBitsPerSecond: 96000 }) : new MediaRecorder(recordStream); }
+  catch(e) { try { rec = new MediaRecorder(recordStream); } catch(e2) {
+    stopAll();
     showError('Enregistrement impossible sur ce navigateur. Utilise le texte en dessous.'); return; } }
   const chunks = [], startedAt = Date.now();
   activeRecording = true;
@@ -813,15 +931,16 @@ async function recordLine(btn, index) {
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   rec.onerror = () => {
     clearInterval(elapsedTimer); clearTimeout(maxTimer);
-    activeRecording = false; window.ddRecording = false;
-    stream.getTracks().forEach(t => t.stop());
+    activeRecording = false; window.ddRecording = false; activeRecorderStop = null;
+    stopAll();
     restoreBtn();
     showError('L’enregistrement a planté, réessaie.');
   };
+  let autoSend = false;
   rec.onstop = async () => {
     clearInterval(elapsedTimer); clearTimeout(maxTimer);
-    activeRecording = false; window.ddRecording = false;
-    stream.getTracks().forEach(t => t.stop());
+    activeRecording = false; window.ddRecording = false; activeRecorderStop = null;
+    stopAll();
     const duration = (Date.now() - startedAt) / 1000;
     const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/mp4' });
     if (!blob.size || duration < 0.4) {
@@ -837,6 +956,16 @@ async function recordLine(btn, index) {
       if (dataUrl.length > 6 * 1024 * 1024) dataUrl = await blobToDataUrl(blob);
       pendingRecordings[index] = dataUrl;
       btn.disabled = false; restoreBtn();
+      if (autoSend) {
+        // Fin du temps pendant l'enregistrement : envoi automatique, pas de réécoute.
+        try {
+          state = (await api('submitRecording', { index, audio: dataUrl })).state;
+          delete pendingRecordings[index];
+          render(true);
+        } catch(e) { syncDraft(); }
+        return;
+      }
+      syncDraft(); // brouillon : validé tout seul si la manche se termine avant l'envoi
       const zone = app.querySelector(`.rec-preview[data-i="${index}"]`);
       if (zone) { zone.innerHTML = previewHtml(index); bindPreviewButtons(); }
     } catch(e) {
@@ -845,11 +974,12 @@ async function recordLine(btn, index) {
     }
   };
   btn.onclick = () => { if (rec.state === 'recording') rec.stop(); };
+  activeRecorderStop = () => { autoSend = true; if (rec.state === 'recording') rec.stop(); };
   tickLabel();
   elapsedTimer = setInterval(tickLabel, 500);
   try { rec.start(250); }
-  catch(e) { clearInterval(elapsedTimer); activeRecording = false; window.ddRecording = false;
-    stream.getTracks().forEach(t => t.stop()); restoreBtn();
+  catch(e) { clearInterval(elapsedTimer); activeRecording = false; window.ddRecording = false; activeRecorderStop = null;
+    stopAll(); restoreBtn();
     showError('Enregistrement impossible, réessaie.'); return; }
   maxTimer = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, 120000);
 }
@@ -888,11 +1018,13 @@ function renderScreening() {
       ${s.credits ? `<p class="hint">✍️ Histoire : ${esc(s.credits.premiseBy || s.ownerName)} · 🎨 Dessin : ${esc(s.credits.drawingBy || '?')} · 💬 Dialogues : ${esc(s.credits.linesBy || '?')} · 🎤 Doublage : ${esc(s.credits.dubbingBy || '?')}</p>` : ''}
       ${state.mode === 'animation' && s.frames && s.frames.length
         ? `<p class="hint">🎞️ ${s.frames.length} feuille${s.frames.length > 1 ? 's' : ''}, environ ${formatSeconds(s.frames.length * FRAME_MS / 1000)} secondes, en boucle</p>` : ''}
-      ${(s.frames && s.frames.length) || s.drawing ? animImgHtml(s.frames, s.drawing, false) : '<p class="hint">(pas de dessin)</p>'}
+      ${(s.frames && s.frames.length) || s.drawing ? animImgHtml(s.frames, s.drawing, false) : '<p class="hint">Pas de dessin</p>'}
       ${state.isHost ? `<div class="screen-controls">
         <button class="btn btn-green screen-play" id="screenPlay">▶️ Play</button>
         <button class="btn btn-orange screen-next" id="screenNext" ${isLast ? 'disabled' : ''}>Suivant ➡️</button>
       </div>` : `<p class="hint" style="text-align:center" id="screenWait">${c.playing ? '▶️ Lecture en cours…' : '⏸️ En attente de l’hôte…'}</p>`}
+      <button class="btn btn-purple" id="saveVideo">${videoFormat().label}</button>
+      <p class="hint" style="text-align:center" id="saveVideoMsg">${videoFormat().note}</p>
       ${s.lines.map(l => `<div class="dub-line">
         <span class="who">${esc(l.character)}</span> <span class="dir">${esc(l.direction)}</span>
         <div class="txt">« ${esc(l.text)} »</div>
@@ -910,6 +1042,8 @@ function renderScreening() {
     stopScreeningPlayers();
     try { state = (await api('resetRoom')).state; render(true); } catch(e){ showError(e.message); }
   };
+  const saveBtn = document.getElementById('saveVideo');
+  if (saveBtn) saveBtn.onclick = () => saveStoryVideo(s, saveBtn);
   const nextBtn = document.getElementById('screenNext');
   if (nextBtn) nextBtn.onclick = async () => {
     try { state = (await api('screeningNext')).state; render(); } catch(e){ showError(e.message); }
@@ -929,6 +1063,156 @@ function applyScreeningControl() {
 
 /* Projection : Play lance l'animation en boucle ET les voix en même temps, dans l'ordre.
    Pause fige les deux, Rejouer repart du début, animation et voix synchronisées. */
+/* Sauvegarde d'une œuvre en vidéo : dessin ou animation en boucle, voix à la
+   suite dans le même fichier. MP4 si le navigateur sait le produire, sinon
+   le format vidéo qu'il sait faire, annoncé clairement sur le bouton. */
+function videoFormat() {
+  const mp4Types = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4'];
+  if (window.MediaRecorder && MediaRecorder.isTypeSupported) {
+    for (const t of mp4Types) {
+      try { if (MediaRecorder.isTypeSupported(t)) return { mime: t, ext: 'mp4', label: '💾 Sauvegarder en MP4', note: 'La vidéo contient le dessin ou l’animation et les voix à la suite.' }; } catch(e){}
+    }
+    const webmTypes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    for (const t of webmTypes) {
+      try { if (MediaRecorder.isTypeSupported(t)) return { mime: t, ext: 'webm', label: '💾 Sauvegarder en WebM', note: 'Ton navigateur ne sait pas faire du MP4, la vidéo sera en WebM avec le dessin ou l’animation et les voix à la suite.' }; } catch(e){}
+    }
+  }
+  return { mime: '', ext: '', label: '💾 Sauvegarder la vidéo', note: 'Ton navigateur ne sait pas enregistrer de vidéo ici. Essaie avec un autre navigateur.' };
+}
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+async function saveStoryVideo(story, btn) {
+  const fmt = videoFormat();
+  const msg = document.getElementById('saveVideoMsg');
+  if (!fmt.mime || !window.MediaRecorder) {
+    if (msg) msg.textContent = fmt.note;
+    showError(fmt.note);
+    return;
+  }
+  btn.disabled = true;
+  const originalLabel = btn.textContent;
+  btn.textContent = '⏳ Création de la vidéo…';
+  showError('');
+  let actx = null;
+  try {
+    const framesSrc = (story.frames && story.frames.length) ? story.frames : (story.drawing ? [story.drawing] : []);
+    const frameImgs = [];
+    for (const src of framesSrc) { try { frameImgs.push(await loadImage(src)); } catch(e){} }
+    // Voix décodées à l'avance, jouées à la suite dans la vidéo
+    const AC = window.AudioContext || window.webkitAudioContext;
+    actx = AC ? new AC() : null;
+    const voices = [];
+    let voicesMs = 0;
+    for (const line of story.lines || []) {
+      let buffer = null;
+      if (line.audio && actx) {
+        try {
+          const raw = await (await fetch(line.audio)).arrayBuffer();
+          buffer = await actx.decodeAudioData(raw);
+        } catch(e) { buffer = null; }
+      }
+      const durMs = buffer ? Math.ceil(buffer.duration * 1000) + 350 : 2200;
+      voices.push({ line, buffer, startMs: 400 + voicesMs, durMs });
+      voicesMs += durMs;
+    }
+    const loopMs = frameImgs.length > 1 ? frameImgs.length * FRAME_MS : 0;
+    const totalMs = Math.max(4000, 400 + voicesMs + 600, loopMs + 800);
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280; canvas.height = 720;
+    const x = canvas.getContext('2d');
+    const stream = canvas.captureStream(30);
+    let audioDest = null;
+    if (actx) {
+      audioDest = actx.createMediaStreamDestination();
+      audioDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+      if (actx.state === 'suspended') await actx.resume();
+    }
+    const rec = new MediaRecorder(stream, { mimeType: fmt.mime, videoBitsPerSecond: 5000000, audioBitsPerSecond: 128000 });
+    const chunks = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise(resolve => { rec.onstop = resolve; });
+    const startedAt = performance.now();
+    const draw = () => {
+      const elapsed = performance.now() - startedAt;
+      const grad = x.createLinearGradient(0, 0, 1280, 720);
+      grad.addColorStop(0, '#7c3aed'); grad.addColorStop(1, '#2563eb');
+      x.fillStyle = grad; x.fillRect(0, 0, 1280, 720);
+      x.fillStyle = '#fff';
+      x.font = '900 44px system-ui, sans-serif'; x.textAlign = 'center';
+      x.fillText('Dessine & Double !', 640, 58);
+      x.font = '700 26px system-ui, sans-serif';
+      x.fillText('by Matteo T', 640, 94);
+      // Dessin ou animation en boucle, centré
+      const box = { x: 190, y: 112, w: 900, h: 460 };
+      x.fillStyle = '#fff';
+      x.beginPath();
+      if (x.roundRect) x.roundRect(box.x, box.y, box.w, box.h, 24); else x.rect(box.x, box.y, box.w, box.h);
+      x.fill();
+      if (frameImgs.length) {
+        const idx = frameImgs.length > 1 ? Math.floor(elapsed / FRAME_MS) % frameImgs.length : 0;
+        const img = frameImgs[idx];
+        const scale = Math.min(box.w / img.width, box.h / img.height);
+        const w = img.width * scale, h = img.height * scale;
+        x.save();
+        x.beginPath();
+        if (x.roundRect) x.roundRect(box.x, box.y, box.w, box.h, 24); else x.rect(box.x, box.y, box.w, box.h);
+        x.clip();
+        x.drawImage(img, box.x + (box.w - w) / 2, box.y + (box.h - h) / 2, w, h);
+        x.restore();
+      }
+      // Réplique en cours en sous-titre
+      const current = voices.find(v => elapsed >= v.startMs && elapsed < v.startMs + v.durMs);
+      x.fillStyle = '#fff'; x.textAlign = 'center';
+      if (current) {
+        x.font = '900 34px system-ui, sans-serif';
+        x.fillText(current.line.character + ' : « ' + current.line.text + ' »', 640, 632, 1200);
+        if (!current.buffer && current.line.fallbackText) {
+          x.font = '700 26px system-ui, sans-serif';
+          x.fillText(current.line.fallbackText, 640, 676, 1200);
+        }
+      } else if (story.premise) {
+        x.font = '700 28px system-ui, sans-serif';
+        x.fillText('« ' + story.premise + ' »', 640, 640, 1200);
+      }
+      if (elapsed < totalMs) requestAnimationFrame(draw);
+    };
+    rec.start(250);
+    draw();
+    if (actx && audioDest) {
+      const t0 = actx.currentTime + 0.05;
+      voices.forEach(v => {
+        if (!v.buffer) return;
+        const src = actx.createBufferSource();
+        src.buffer = v.buffer;
+        src.connect(audioDest);
+        src.start(t0 + v.startMs / 1000);
+      });
+    }
+    await new Promise(resolve => setTimeout(resolve, totalMs));
+    rec.stop();
+    await stopped;
+    const blob = new Blob(chunks, { type: fmt.mime.split(';')[0] });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'dessine-double-' + String(story.ownerName || 'oeuvre').replace(/[^a-z0-9]+/gi, '-') + '.' + fmt.ext;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    if (msg) msg.textContent = 'Vidéo sauvegardée en ' + fmt.ext.toUpperCase() + ' avec le dessin ou l’animation et les voix à la suite.';
+  } catch(e) {
+    showError('Création de la vidéo ratée sur ce navigateur. Réessaie, ou change de navigateur.');
+    if (msg) msg.textContent = 'Création de la vidéo ratée sur ce navigateur. Réessaie, ou change de navigateur.';
+  } finally {
+    if (actx) { try { actx.close(); } catch(e){} }
+    btn.disabled = false;
+    btn.textContent = originalLabel;
+  }
+}
 function initScreeningPlayers() {
   screeningPlayers = [];
   document.querySelectorAll('.screen-card').forEach(card => {
@@ -1050,6 +1334,15 @@ function pauseStory(pl) {
     <option value="">Micro par défaut</option>
   </select>
   <button id="micListBtn" style="width:100%;border:none;border-radius:10px;padding:10px;cursor:pointer;font-family:inherit;font-weight:bold;background:#ede9fe">Autoriser et lister les micros</button>
+  <div style="display:flex;align-items:center;gap:8px;margin:12px 0 4px">
+    <span style="font-weight:bold">Volume du micro</span>
+    <span id="micGainVal" style="font-weight:900;color:#6d28d9">100 %</span>
+  </div>
+  <input id="micGain" type="range" min="0" max="200" step="5" value="100" style="width:100%">
+  <button id="micTestBtn" style="width:100%;border:none;border-radius:10px;padding:10px;cursor:pointer;font-family:inherit;font-weight:bold;background:#ede9fe;margin-top:8px">Tester mon micro</button>
+  <div style="height:14px;border-radius:999px;background:#e5e7eb;overflow:hidden;margin-top:8px">
+    <div id="micLevel" style="height:100%;width:0%;background:linear-gradient(90deg,#22c55e,#facc15,#ef4444);transition:width .08s"></div>
+  </div>
   <p id="micMsg" style="margin:8px 0 0;font-size:13px;color:#475569"></p>
 </div>
 <script>
@@ -1156,6 +1449,80 @@ document.addEventListener('touchend',function(){ ensure(); });
       else msg.textContent='Micro indisponible sur cet appareil. Le secours texte reste dispo.';
     }
   }
+  function micGainPercentLocal(){
+    var v=parseInt(localStorage.getItem('dd-mic-gain'),10);
+    return isNaN(v)?100:Math.min(200,Math.max(0,v));
+  }
+  var gainSlider=document.getElementById('micGain'), gainVal=document.getElementById('micGainVal');
+  function refreshGain(){
+    var v=micGainPercentLocal();
+    if(gainSlider) gainSlider.value=v;
+    if(gainVal) gainVal.textContent=v+' %';
+  }
+  if(gainSlider) gainSlider.oninput=function(){
+    localStorage.setItem('dd-mic-gain',this.value);
+    refreshGain();
+    document.getElementById('micMsg').textContent='Volume du micro gardé sur cet appareil, il sera appliqué à tes enregistrements.';
+  };
+  refreshGain();
+
+  var micTest=null;
+  async function stopMicTest(){
+    if(!micTest) return;
+    cancelAnimationFrame(micTest.raf);
+    micTest.stream.getTracks().forEach(function(t){t.stop();});
+    try{ await micTest.ctx.close(); }catch(e){}
+    micTest=null; window.ddRecording=false;
+    document.getElementById('micLevel').style.width='0%';
+    document.getElementById('micTestBtn').textContent='Tester mon micro';
+  }
+  document.getElementById('micTestBtn').onclick=async function(){
+    var msg=document.getElementById('micMsg'), level=document.getElementById('micLevel');
+    if(micTest){ await stopMicTest(); return; }
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+      msg.textContent='Micro bloqué ici : ouvre le jeu en HTTPS et autorise le micro.';
+      return;
+    }
+    try{
+      var micId=localStorage.getItem('dd-mic')||'';
+      var constraints={echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+      if(micId) constraints.deviceId={exact:micId};
+      var stream;
+      try{ stream=await navigator.mediaDevices.getUserMedia({audio:constraints}); }
+      catch(e){
+        if(micId && e && (e.name==='OverconstrainedError' || e.name==='NotFoundError'))
+          stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+        else throw e;
+      }
+      var AC=window.AudioContext||window.webkitAudioContext;
+      var actx=new AC();
+      var src=actx.createMediaStreamSource(stream);
+      var gain=actx.createGain(); gain.gain.value=micGainPercentLocal()/100;
+      var analyser=actx.createAnalyser(); analyser.fftSize=512;
+      src.connect(gain); gain.connect(analyser);
+      if(actx.state==='suspended') await actx.resume();
+      micTest={stream:stream,ctx:actx,gain:gain,raf:0};
+      window.ddRecording=true;
+      this.textContent='Arrêter le test';
+      msg.textContent='Parle : la barre montre ton volume avec le réglage choisi. Bouge le curseur pour comparer.';
+      var data=new Uint8Array(analyser.fftSize);
+      var draw=function(){
+        if(!micTest) return;
+        micTest.gain.gain.value=micGainPercentLocal()/100;
+        analyser.getByteTimeDomainData(data);
+        var peak=0;
+        for(var i=0;i<data.length;i++){ var v=Math.abs(data[i]-128)/128; if(v>peak) peak=v; }
+        level.style.width=Math.min(100,Math.round(peak*100))+'%';
+        micTest.raf=requestAnimationFrame(draw);
+      };
+      draw();
+      setTimeout(function(){ if(micTest) stopMicTest(); },15000);
+    }catch(e){
+      if(e && e.name==='NotAllowedError') msg.textContent='Permission micro refusée : autorise le micro pour ce site dans le navigateur.';
+      else if(e && e.name==='NotFoundError') msg.textContent='Aucun micro détecté. Branche ton micro puis réessaie.';
+      else msg.textContent='Micro indisponible sur cet appareil. Le secours texte reste dispo.';
+    }
+  };
   document.getElementById('micListBtn').onclick=function(){ refreshMics(true); };
   document.getElementById('micSelect').onchange=function(){
     localStorage.setItem('dd-mic',this.value);

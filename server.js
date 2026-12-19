@@ -82,6 +82,7 @@ function roomState(room, me, opts) {
         recorded: !!(dubStory.recordings[i] && dubStory.recordings[i].byId === me.id && (dubStory.recordings[i].audio || dubStory.recordings[i].fallbackText)) }))
     } : null,
     screeningVersion: room.phase === 'screening' ? (room.screeningVersion || null) : null,
+    screeningControl: room.phase === 'screening' ? Object.assign({ index: 0, playing: false, startedAt: null, pausedElapsedMs: 0, total: room.stories.length }, room.screeningControl || {}, { total: room.stories.length }) : null,
     screeningOmitted: !!(room.phase === 'screening' && opts.omitScreeningAudio),
     screening: (room.phase === 'screening' && !opts.omitScreeningAudio) ? room.stories.map(s => {
       const owner = room.players.find(p => p.id === s.ownerId);
@@ -100,7 +101,7 @@ function roomState(room, me, opts) {
 function dubDone(room, player) { return storyDoneForPhase(room, player, 'dubbing'); }
 function setPhase(room, phase) {
   room.phase = phase;
-  if (phase === 'screening') room.screeningVersion = token();
+  if (phase === 'screening') { room.screeningVersion = token(); room.screeningControl = { index: 0, playing: false, startedAt: null, pausedElapsedMs: 0 }; }
   room.phaseEndsAt = (phase === 'lobby' || phase === 'screening') ? null : Date.now() + room.roundSeconds * 1000;
 }
 
@@ -174,6 +175,32 @@ const api = {
     const a = auth(body); if (a.error) return a;
     if (!a.me.host) return { error: 'Seul l’hôte peut relancer.' };
     a.room.stories = []; setPhase(a.room, 'lobby');
+    return { state: roomState(a.room, a.me) };
+  },
+  screeningPlay(body) {
+    const a = auth(body); if (a.error) return a;
+    if (a.room.phase !== 'screening') return { error: 'Pas en projection.' };
+    if (!a.me.host) return { error: 'Seul l’hôte peut lancer la projection.' };
+    const c = a.room.screeningControl || (a.room.screeningControl = { index: 0, playing: false, startedAt: null, pausedElapsedMs: 0 });
+    if (!c.playing) { c.playing = true; c.startedAt = Date.now() - (c.pausedElapsedMs || 0); }
+    return { state: roomState(a.room, a.me) };
+  },
+  screeningPause(body) {
+    const a = auth(body); if (a.error) return a;
+    if (a.room.phase !== 'screening') return { error: 'Pas en projection.' };
+    if (!a.me.host) return { error: 'Seul l’hôte peut mettre la projection en pause.' };
+    const c = a.room.screeningControl || (a.room.screeningControl = { index: 0, playing: false, startedAt: null, pausedElapsedMs: 0 });
+    if (c.playing && c.startedAt) c.pausedElapsedMs = Math.max(0, Date.now() - c.startedAt);
+    c.playing = false; c.startedAt = null;
+    return { state: roomState(a.room, a.me) };
+  },
+  screeningNext(body) {
+    const a = auth(body); if (a.error) return a;
+    if (a.room.phase !== 'screening') return { error: 'Pas en projection.' };
+    if (!a.me.host) return { error: 'Seul l’hôte peut passer à l’histoire suivante.' };
+    const c = a.room.screeningControl || (a.room.screeningControl = { index: 0, playing: false, startedAt: null, pausedElapsedMs: 0 });
+    c.index = Math.min(a.room.stories.length - 1, (c.index || 0) + 1);
+    c.playing = false; c.startedAt = null; c.pausedElapsedMs = 0;
     return { state: roomState(a.room, a.me) };
   },
   submitPremise(body) {

@@ -251,13 +251,16 @@ const api = {
   setRoundSeconds(body) {
     const a = auth(body); if (a.error) return a;
     if (!a.me.host) return { error: 'Seul l’hôte peut régler le temps.' };
-    a.room.roundSeconds = Math.min(600, Math.max(30, parseInt(body.seconds, 10) || 120));
+    const secs = parseInt(body.seconds != null ? body.seconds : body.roundSeconds, 10);
+    if (Number.isFinite(secs)) a.room.roundSeconds = Math.min(600, Math.max(15, secs));
     return { state: roomState(a.room, a.me) };
   },
   startGame(body) {
     const a = auth(body); if (a.error) return a;
     if (!a.me.host) return { error: 'Seul l’hôte peut lancer la partie.' };
     if (a.room.players.length < 2 && !isTesteur(a.me.name)) return { error: 'En attente d’autres joueurs, minimum 2 pour lancer la partie.' };
+    const secs = parseInt(body.seconds != null ? body.seconds : body.roundSeconds, 10);
+    if (Number.isFinite(secs)) a.room.roundSeconds = Math.min(600, Math.max(15, secs));
     a.room.stories = a.room.players.map(p => ({ ownerId: p.id, premise: '', drawing: null, frames: [], lines: [], recordings: {}, credits: {}, drafts: {} }));
     setPhase(a.room, 'premise');
     return { state: roomState(a.room, a.me) };

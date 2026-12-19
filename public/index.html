@@ -81,8 +81,14 @@
     background:#faf9ff; font-size:18px; font-weight:800; }
   .players .av { width:50px; height:50px; border:3px solid #fff; border-radius:50%; display:flex; align-items:center;
     justify-content:center; font-size:29px; box-shadow:0 0 0 3px #ddd6fe; }
-  .badge { margin-left:auto; padding:4px 10px; border-radius:999px; background:#fef3c7; color:#92400e; font-size:13px; }
-  .done { margin-left:auto; color:#16a34a; font-weight:900; white-space:nowrap; }
+  .badge { padding:4px 10px; border-radius:999px; background:#fef3c7; color:#92400e; font-size:13px; white-space:nowrap; }
+  .done { color:#16a34a; font-weight:900; white-space:nowrap; }
+  .player-name { min-width:0; overflow-wrap:anywhere; }
+  .kick-btn { margin-left:auto; flex:0 0 auto; padding:9px 13px; border:3px solid #fecaca; border-radius:999px;
+    background:#fff1f2; color:#be123c; font:inherit; font-size:14px; font-weight:900; cursor:pointer;
+    box-shadow:0 3px 0 #fecaca; }
+  .kick-btn:active:not(:disabled) { transform:translateY(2px); box-shadow:0 1px 0 #fecaca; }
+  .kick-btn:disabled { opacity:.45; cursor:not-allowed; }
   #timerZone { position:sticky; top:10px; z-index:30; }
   .timer { width:fit-content; min-width:150px; margin:10px auto 16px; padding:9px 20px; border:3px solid #d1d5db;
     border-radius:999px; background:#e5e7eb; color:#111827; text-align:center; font-size:29px; font-weight:900;
@@ -207,11 +213,11 @@ let screeningPlayers = [];
 let lastScreeningSig = null;
 function screeningSig() { const c = state && state.screeningControl; return c ? [c.index, c.playing, c.startedAt, c.pausedElapsedMs].join('|') : ''; }
 let pendingRecordings = {}; // index -> dataURL en attente de réécoute/envoi, clé 'imit' en mode Imitation
-let lastImitPlayNonce = null, imitPlayingId = null;
+let lastImitPlayNonce = null, imitPlayingId = null, lastPlayersSig = null;
 let activeRecording = false;
 let activeRecorderStop = null; // arrêt + envoi automatique de l'enregistrement en cours
 let draftProvider = null; // fonction qui renvoie le travail en cours de la manche
-let draftTimer = null, draftSyncTimer = null, autoValidatedFor = null, lobbySecsDraft = null;
+let draftTimer = null, draftSyncTimer = null, autoValidatedFor = null, lobbySecsDraft = null, lobbyImitRoundsDraft = null;
 function micGainPercent() {
   const v = parseInt(localStorage.getItem('dd-mic-gain'), 10);
   return isNaN(v) ? 100 : Math.min(200, Math.max(0, v));
@@ -238,12 +244,36 @@ function formatSeconds(sec) {
 }
 
 function showError(msg) { errBox.textContent = msg; errBox.style.display = msg ? 'block' : 'none'; }
+function rememberKickedCode(code) {
+  if (!code) return;
+  try {
+    const codes = JSON.parse(localStorage.getItem('dd-kicked-codes') || '[]');
+    if (!codes.includes(code)) { codes.push(code); localStorage.setItem('dd-kicked-codes', JSON.stringify(codes.slice(-20))); }
+  } catch(e){}
+}
+function kickedCodes() {
+  try { return JSON.parse(localStorage.getItem('dd-kicked-codes') || '[]'); } catch(e){ return []; }
+}
+function handleKicked(code, msg) {
+  rememberKickedCode(code);
+  me = null; state = null; lastPhase = null; draftProvider = null;
+  pendingRecordings = {};
+  localStorage.removeItem('dd-me');
+  clearInterval(pollTimer); clearInterval(timerTicker); clearInterval(draftSyncTimer);
+  screenTimers.forEach(t => clearInterval(t)); screenTimers = [];
+  stopScreeningPlayers(); stopImitPlayers();
+  renderHome();
+  showError(msg || 'Tu as été expulsé du salon par l’hôte.');
+}
 async function api(action, body) {
   const r = await fetch('/api/' + action, { method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify(Object.assign({}, me || {}, body || {})) });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (data.state) { state = data.state; render(true); }
+    if (data.kicked) {
+      rememberKickedCode(data.code);
+      if (me && data.code && me.code === data.code) handleKicked(data.code, data.error);
+    } else if (data.state) { state = data.state; render(true); }
     throw new Error(data.error || 'Erreur de connexion au serveur.');
   }
   return data;
@@ -252,7 +282,7 @@ function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&am
 
 function modeHintText(mode) {
   if (mode === 'animation') return 'Dessine une animation feuille par feuille, 50 feuilles maximum.';
-  if (mode === 'imitation') return 'Un mot tiré au hasard, tout le monde l’imite à la voix. 20 rounds, tous les 5 rounds un joueur écrit le mot, classement à la fin.';
+  if (mode === 'imitation') return 'Un mot tiré au hasard, tout le monde l’imite à la voix. Nombre de manches au choix dans le salon, tous les 5 rounds un joueur écrit le mot, classement à la fin.';
   return 'Un dessin par histoire, comme d’habitude.';
 }
 /* ---------- Accueil ---------- */
@@ -272,7 +302,7 @@ function renderHome() {
     <div class="modes">
       <button data-mode="classique" class="${chosenMode==='classique'?'sel':''}"><span class="mode-icon">🎨</span><span class="mode-name">Classique</span><span class="mode-desc">Un dessin par histoire</span></button>
       <button data-mode="animation" class="${chosenMode==='animation'?'sel':''}"><span class="mode-icon">🎞️</span><span class="mode-name">Animation</span><span class="mode-desc">Jusqu’à 50 feuilles</span></button>
-      <button data-mode="imitation" class="${chosenMode==='imitation'?'sel':''}"><span class="mode-icon">🎤</span><span class="mode-name">Imitation</span><span class="mode-desc">20 rounds, imite le mot</span></button>
+      <button data-mode="imitation" class="${chosenMode==='imitation'?'sel':''}"><span class="mode-icon">🎤</span><span class="mode-name">Imitation</span><span class="mode-desc">Imite le mot, manches au choix</span></button>
     </div>
     <p class="hint" id="modeHint">${modeHintText(chosenMode)}</p>
     <button class="btn btn-green" id="create">🎉 Créer un salon</button>
@@ -314,7 +344,9 @@ function renderHome() {
     } catch(e){ showError(e.message); }
   };
   document.getElementById('join').onclick = async () => {
-    try { showError(''); const code = document.getElementById('joinCode').value.trim().toUpperCase();
+    const code = document.getElementById('joinCode').value.trim().toUpperCase();
+    if (kickedCodes().includes(code)) return showError('Tu as été expulsé de ce salon par l’hôte, tu ne peux pas y revenir.');
+    try { showError('');
       const d = await api('joinRoom', { code, name:name(), avatar:chosenAvatar });
       me = { code:d.code, playerId:d.playerId, token:d.token };
       localStorage.setItem('dd-me', JSON.stringify(me)); state = d.state; startPolling(); render();
@@ -365,7 +397,7 @@ function startTimerTicker() {
         autoValidateCurrent();
       }
     }
-    if (state && state.phaseEndsAt && Date.now() >= state.phaseEndsAt && expiredRefreshFor !== state.phaseEndsAt) {
+    if (state && state.phase !== 'imitListen' && state.phaseEndsAt && Date.now() >= state.phaseEndsAt && expiredRefreshFor !== state.phaseEndsAt) {
       expiredRefreshFor = state.phaseEndsAt;
       api('getState').then(d => { state = d.state; render(true); }).catch(() => {});
     }
@@ -392,17 +424,48 @@ async function autoValidateCurrent() {
   }
 }
 function timerHtml() {
-  if (!state.phaseEndsAt) return '';
+  if (!state.phaseEndsAt || state.phase === 'imitListen') return '';
   const left = Math.max(0, Math.round((state.phaseEndsAt - Date.now())/1000));
   return `<div class="timer${left<=10?' urgent':''}">⏱️ ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}</div>`;
 }
 function playersHtml(showDone) {
   return `<ul class="players">${state.players.map(p => `<li>
-    <span class="av" style="background:${esc(p.color)}22">${p.avatar && p.avatar.startsWith('data:') ? `<img src="${p.avatar}" alt="">` : esc(p.avatar)}</span> ${esc(p.name)}
+    <span class="av" style="background:${esc(p.color)}22">${p.avatar && p.avatar.startsWith('data:') ? `<img src="${p.avatar}" alt="">` : esc(p.avatar)}</span>
+    <span class="player-name">${esc(p.name)}</span>
     ${p.id===state.meId?'<span class="badge">toi</span>':''}
     ${p.host?'<span class="badge">👑 hôte</span>':''}
     ${showDone && state.done[p.id] ? '<span class="done">✅ fini</span>' : ''}
+    ${state.isHost && p.id !== state.meId ? `<button type="button" class="kick-btn" data-kick="${p.id}" data-name="${esc(p.name)}" aria-label="Expulser ${esc(p.name)}">🚫 Kick</button>` : ''}
   </li>`).join('')}</ul>`;
+}
+function bindKickButtons() {
+  app.querySelectorAll('.kick-btn').forEach(b => {
+    if (b.dataset.bound) return;
+    b.dataset.bound = '1';
+    b.onclick = async () => {
+      const name = b.dataset.name || 'ce joueur';
+      if (!window.confirm('Expulser ' + name + ' du salon ? Il ne pourra pas revenir dans ce salon.')) return;
+      if (b.disabled) return;
+      b.disabled = true;
+      const fromPhase = state.phase;
+      const targetId = b.dataset.kick;
+      try {
+        state = (await api('kickPlayer', { targetId })).state;
+        showError('');
+        if (state.phase !== fromPhase || state.phase === 'lobby' || state.phase === 'imitFinal') { render(true); return; }
+        // Même manche : on ne réaffiche pas tout l'écran, pour ne pas effacer
+        // le travail en cours de l'hôte. Juste la liste des joueurs.
+        const pz = document.getElementById('playersZone');
+        if (pz) { pz.innerHTML = playersHtml(state.phase !== 'screening'); bindKickButtons(); }
+        if (state.phase === 'imitListen') {
+          const card = app.querySelector(`.imit-card[data-player="${targetId}"]`);
+          if (card) card.remove();
+          if (imitPlayingId === targetId) stopImitPlayers();
+          updateImitVoteUI();
+        }
+      } catch(e){ b.disabled = false; showError(e.message); }
+    };
+  });
 }
 function hostNext(label) {
   return state.isHost ? `<button class="btn btn-purple" id="next">${label}</button>`
@@ -423,9 +486,10 @@ function bindNext() {
 /* ---------- Écrans ---------- */
 function render(force) {
   if (!state) return renderHome();
-  if (state.phaseEndsAt && Date.now() >= state.phaseEndsAt && ['premise','drawing','lines','dubbing','imitWord','imitRecord','imitListen'].includes(state.phase)) {
+  if (state.phaseEndsAt && Date.now() >= state.phaseEndsAt && ['premise','drawing','lines','dubbing','imitWord','imitRecord'].includes(state.phase)) {
     lastPhase = 'expired-wait';
     app.innerHTML = `<div class="card"><h2>⏰ Temps écoulé</h2><p class="hint" style="text-align:center">Cette étape est terminée, on passe à la suivante…</p>${playersHtml(true)}</div>`;
+    bindKickButtons();
     if (expiredRefreshFor !== state.phaseEndsAt) {
       expiredRefreshFor = state.phaseEndsAt;
       api('getState').then(d => { state = d.state; render(true); }).catch(() => {});
@@ -433,7 +497,10 @@ function render(force) {
     return;
   }
   const phaseChanged = state.phase !== lastPhase;
+  if (phaseChanged && lastPhase === 'imitRecord') delete pendingRecordings.imit;
   if (!phaseChanged && !force && state.phase === 'screening') {
+    const pz = document.getElementById('playersZone');
+    if (pz) { pz.innerHTML = playersHtml(false); bindKickButtons(); }
     if (screeningSig() !== lastScreeningSig) {
       const c = state.screeningControl || {};
       const prevIndex = lastScreeningSig ? +lastScreeningSig.split('|')[0] : null;
@@ -444,15 +511,24 @@ function render(force) {
   }
   if (!phaseChanged && !force && state.phase === 'imitListen') {
     const t = document.getElementById('timerZone'); if (t) t.innerHTML = timerHtml();
-    const pz = document.getElementById('playersZone'); if (pz) pz.innerHTML = playersHtml(true);
+    const pz = document.getElementById('playersZone'); if (pz) { pz.innerHTML = playersHtml(true); bindKickButtons(); }
+    // Un joueur expulsé disparaît aussi du menu des cris.
+    app.querySelectorAll('.imit-card').forEach(card => {
+      if (!state.players.some(p => p.id === card.dataset.player)) card.remove();
+    });
     syncImitListen();
+    return;
+  }
+  if (!phaseChanged && !force && state.phase === 'imitFinal') {
+    const sig = state.players.map(p => p.id).join('|');
+    if (sig !== lastPlayersSig) { lastPlayersSig = sig; renderImitFinal(); }
     return;
   }
   if (!phaseChanged && !force && state.phase !== 'lobby') {
     // Ne pas écraser ce que le joueur est en train de taper/dessiner :
     // on met juste à jour le minuteur et les « fini ».
     const t = document.getElementById('timerZone'); if (t) t.innerHTML = timerHtml();
-    const pz = document.getElementById('playersZone'); if (pz) pz.innerHTML = playersHtml(true);
+    const pz = document.getElementById('playersZone'); if (pz) { pz.innerHTML = playersHtml(true); bindKickButtons(); }
     return;
   }
   // Vrai changement d'écran seulement : on arrête les animations/voix de l'écran précédent
@@ -463,6 +539,7 @@ function render(force) {
   frameRegistry = [];
   draftProvider = null;
   lastPhase = state.phase;
+  lastPlayersSig = state.players.map(p => p.id).join('|');
   ({ lobby:renderLobby, premise:renderPremise, drawing:renderDrawing,
      lines:renderLines, dubbing:renderDubbing, screening:renderScreening,
      imitWord:renderImitWord, imitRecord:renderImitRecord,
@@ -476,7 +553,7 @@ function renderLobby() {
     <h2 style="text-align:center">Code du salon</h2>
     <div class="code">${esc(state.code)}</div>
     <button class="btn btn-grey" id="copy">📋 Copier le code</button>
-    <div class="mode-badge">${state.mode === 'animation' ? '🎞️ Mode Animation' : state.mode === 'imitation' ? '🎤 Mode Imitation, 20 rounds' : '🎨 Mode Classique'}</div>
+    <div class="mode-badge">${state.mode === 'animation' ? '🎞️ Mode Animation' : state.mode === 'imitation' ? '🎤 Mode Imitation, ' + (lobbyImitRoundsDraft || state.imitRounds || 20) + ' manches' : '🎨 Mode Classique'}</div>
     ${state.isHost ? `<div class="lobby-modes">
       <button type="button" class="tool lobby-mode${state.mode==='classique'?' sel':''}" data-lobby-mode="classique">🎨 Classique</button>
       <button type="button" class="tool lobby-mode${state.mode==='animation'?' sel':''}" data-lobby-mode="animation">🎞️ Animation</button>
@@ -485,14 +562,21 @@ function renderLobby() {
     <p class="hint" style="text-align:center">Donne ce code à tes amis (2 à 12 joueurs).</p>
     ${!canStart ? '<p class="hint" style="text-align:center;font-weight:bold;color:#b45309">En attente d’autres joueurs, minimum 2</p>' : ''}
     ${playersHtml(false)}
-    ${state.isHost ? `<label for="secs">Temps par manche</label>
+    ${state.isHost ? (state.mode === 'imitation' ? `<label>Nombre de manches</label>
+      <div class="time-presets">${(state.imitRoundChoices || [5,10,15,20,30]).map(v=>`<button type="button" class="tool imit-rounds-preset${(lobbyImitRoundsDraft||state.imitRounds||20)===v?' sel':''}" data-rounds="${v}">${v} manches</button>`).join('')}</div>
+      <p class="hint" id="roundsHint" style="text-align:center">Manches choisies : ${lobbyImitRoundsDraft||state.imitRounds||20}. Tous les 5 rounds, un joueur tiré au sort écrit le mot.</p>
+      <button class="btn btn-green" id="start" ${!canStart ? 'disabled' : ''}>▶️ Lancer la partie (${state.players.length} joueur${state.players.length>1?'s':''})</button>`
+      : `<label for="secs">Temps par manche</label>
       <div class="time-presets">${[30,60,90,120,180,300].map(v=>`<button type="button" class="tool time-preset${(lobbySecsDraft||state.roundSeconds)===v?' sel':''}" data-secs="${v}">${v>=60?(v/60)+' min':v+' s'}</button>`).join('')}</div>
       <input type="number" id="secs" inputmode="numeric" min="15" max="600" step="5" value="${lobbySecsDraft||state.roundSeconds}">
       <p class="hint" id="secsHint" style="text-align:center">Temps choisi : ${lobbySecsDraft||state.roundSeconds} secondes par manche</p>
-      <button class="btn btn-green" id="start" ${!canStart ? 'disabled' : ''}>▶️ Lancer la partie (${state.players.length} joueur${state.players.length>1?'s':''})</button>`
-      : `<p class="hint" style="text-align:center">Temps par manche : <b>${state.roundSeconds} secondes</b><br>En attente que l’hôte lance la partie…</p>`}
+      <button class="btn btn-green" id="start" ${!canStart ? 'disabled' : ''}>▶️ Lancer la partie (${state.players.length} joueur${state.players.length>1?'s':''})</button>`)
+      : (state.mode === 'imitation'
+        ? `<p class="hint" style="text-align:center">Nombre de manches : <b>${state.imitRounds || 20}</b><br>En attente que l’hôte lance la partie…</p>`
+        : `<p class="hint" style="text-align:center">Temps par manche : <b>${state.roundSeconds} secondes</b><br>En attente que l’hôte lance la partie…</p>`)}
     <button class="btn btn-grey" id="leave">Quitter le salon</button>
   </div>`;
+  bindKickButtons();
   document.getElementById('copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(state.code);
   app.querySelectorAll('[data-lobby-mode]').forEach(b => b.onclick = async () => {
     try { state = (await api('setMode', { mode: b.dataset.lobbyMode })).state; render(true); }
@@ -512,6 +596,16 @@ function renderLobby() {
     try { state = (await api('setRoundSeconds', { seconds: lobbySecsDraft })).state; } catch(e){ showError(e.message); }
   }
   document.querySelectorAll('.time-preset').forEach(b => b.onclick = () => saveSecs(b.dataset.secs));
+  async function saveImitRounds(v) {
+    lobbyImitRoundsDraft = parseInt(v, 10) || 20;
+    const hint = document.getElementById('roundsHint');
+    if (hint) hint.textContent = 'Manches choisies : ' + lobbyImitRoundsDraft + '. Tous les 5 rounds, un joueur tiré au sort écrit le mot.';
+    document.querySelectorAll('.imit-rounds-preset').forEach(b => b.classList.toggle('sel', +b.dataset.rounds === lobbyImitRoundsDraft));
+    const badge = document.querySelector('.mode-badge');
+    if (badge) badge.textContent = '🎤 Mode Imitation, ' + lobbyImitRoundsDraft + ' manches';
+    try { state = (await api('setImitRounds', { imitRounds: lobbyImitRoundsDraft })).state; } catch(e){ showError(e.message); }
+  }
+  document.querySelectorAll('.imit-rounds-preset').forEach(b => b.onclick = () => saveImitRounds(b.dataset.rounds));
   if (secsInput) {
     secsInput.addEventListener('input', () => { lobbySecsDraft = parseInt(secsInput.value,10) || lobbySecsDraft; });
     secsInput.addEventListener('change', () => saveSecs(secsInput.value));
@@ -519,9 +613,15 @@ function renderLobby() {
   const start = document.getElementById('start');
   if (start) start.onclick = async () => {
     try {
-      const secs = Math.min(600, Math.max(15, parseInt(secsInput && secsInput.value,10) || lobbySecsDraft || state.roundSeconds || 120));
-      lobbySecsDraft = secs;
-      state = (await api('startGame', { seconds: secs })).state; render(true);
+      if (state.mode === 'imitation') {
+        const rounds = lobbyImitRoundsDraft || state.imitRounds || 20;
+        lobbyImitRoundsDraft = rounds;
+        state = (await api('startGame', { imitRounds: rounds })).state; render(true);
+      } else {
+        const secs = Math.min(600, Math.max(15, parseInt(secsInput && secsInput.value,10) || lobbySecsDraft || state.roundSeconds || 120));
+        lobbySecsDraft = secs;
+        state = (await api('startGame', { seconds: secs })).state; render(true);
+      }
     } catch(e){ showError(e.message); }
   };
 }
@@ -529,6 +629,7 @@ function renderLobby() {
 function shell(title, inner) {
   app.innerHTML = `<div class="card"><h2>${title}</h2><div id="timerZone">${timerHtml()}</div>${inner}
     <div id="playersZone">${playersHtml(true)}</div></div>`;
+  bindKickButtons();
   bindNext();
 }
 
@@ -886,7 +987,7 @@ function renderDubbing() {
     ${hostNext('🎬 Projection finale !')}`);
   draftProvider = () => {
     const recordings = [];
-    Object.keys(pendingRecordings).forEach(k => recordings.push({ index: +k, audio: pendingRecordings[k] }));
+    Object.keys(pendingRecordings).forEach(k => { if (k !== 'imit') recordings.push({ index: +k, audio: pendingRecordings[k] }); });
     app.querySelectorAll('.fallback').forEach(inp => {
       const txt = inp.value.trim();
       if (txt && !recordings.some(r => r.index === +inp.dataset.i))
@@ -919,8 +1020,8 @@ function bindPreviewButtons() {
     a.onpause = a.onended = () => { window.ddVoicePlaying = false; };
   });
   app.querySelectorAll('.sendRec').forEach(b => b.onclick = async () => {
-    const i = +b.dataset.i, audio = pendingRecordings[i];
-    if (!audio) return;
+    const i = b.dataset.i === 'imit' ? 'imit' : +b.dataset.i, audio = pendingRecordings[i];
+    if (!audio) { showError('Aucun enregistrement à envoyer, réenregistre ton imitation.'); return; }
     b.disabled = true; b.textContent = '⏳ Envoi…';
     try {
       state = (await api(i === 'imit' ? 'submitImitRecording' : 'submitRecording',
@@ -934,7 +1035,7 @@ function bindPreviewButtons() {
     }
   });
   app.querySelectorAll('.redoRec').forEach(b => b.onclick = () => {
-    const i = +b.dataset.i;
+    const i = b.dataset.i === 'imit' ? 'imit' : +b.dataset.i;
     delete pendingRecordings[i];
     const zone = app.querySelector(`.rec-preview[data-i="${i}"]`);
     if (zone) zone.innerHTML = '';
@@ -1138,7 +1239,9 @@ function renderScreening() {
   stopScreeningPlayers();
   if (!s) {
     app.innerHTML = `<div class="card"><h2 style="text-align:center">🎬 Projection finale</h2>
-      <p class="hint" style="text-align:center">Aucune histoire à montrer.</p></div>`;
+      <p class="hint" style="text-align:center">Aucune histoire à montrer.</p>
+      <div id="playersZone">${playersHtml(false)}</div></div>`;
+    bindKickButtons();
     return;
   }
   const isLast = si >= stories.length - 1;
@@ -1169,9 +1272,11 @@ function renderScreening() {
         ${l.fallbackText ? `<div>🎭 ${esc(l.fallbackText)}</div>` : ''}
       </div>`).join('')}
     </div>
+    <div class="card"><div id="playersZone">${playersHtml(false)}</div></div>
     <div class="card">${state.isHost
       ? '<button class="btn btn-green" id="again">🔁 Rejouer (retour au salon)</button>'
       : '<p class="hint" style="text-align:center">L’hôte peut relancer une partie.</p>'}</div>`;
+  bindKickButtons();
   initScreeningPlayers();
   const again = document.getElementById('again');
   if (again) again.onclick = async () => {
@@ -1444,7 +1549,7 @@ function pauseStory(pl) {
   updatePlayBtn(pl);
 }
 
-/* ---------- Mode Imitation : 20 rounds ---------- */
+/* ---------- Mode Imitation : manches au choix, 20 par défaut ---------- */
 function imitAvatarHtml(p) {
   return `<span class="av" style="background:${esc(p.color || '#7c3aed')}22">${p.avatar && p.avatar.startsWith('data:') ? `<img src="${p.avatar}" alt="">` : esc(p.avatar || '🎤')}</span>`;
 }
@@ -1488,11 +1593,15 @@ function renderImitRecord() {
     return txt ? { fallbackText: txt } : null;
   };
   document.getElementById('imitFallback').addEventListener('input', queueDraftSync);
-  document.getElementById('sendImitText').onclick = async () => {
+  document.getElementById('sendImitText').onclick = async (ev) => {
+    const btn = ev.currentTarget;
     const txt = document.getElementById('imitFallback').value.trim();
     if (!txt) return showError('Écris quelque chose, ou enregistre ton imitation.');
-    try { state = (await api('submitImitRecording', { fallbackText: txt })).state; showError(''); render(true); }
-    catch(e){ showError(e.message); }
+    if (btn.disabled) return;
+    btn.disabled = true; btn.textContent = '⏳ Envoi…';
+    try { state = (await api('submitImitRecording', { fallbackText: txt })).state;
+      delete pendingRecordings.imit; showError(''); render(true); }
+    catch(e){ btn.disabled = false; btn.textContent = 'Réessayer l’envoi en texte'; showError('Envoi raté : ' + e.message); }
   };
   app.querySelectorAll('.rec').forEach(b => b.onclick = () => recordLine(b, 'imit'));
   bindPreviewButtons();
@@ -1568,6 +1677,7 @@ function renderImitListen() {
         <button class="btn btn-purple imit-vote" data-player="${e.playerId}"
           ${e.playerId === state.meId && state.players.length > 1 ? 'disabled' : ''}>⭐ Voter</button>
       </div>`).join('')}</div>
+    <p class="hint" style="text-align:center">Pas de chrono pour voter, prenez votre temps. Le round suivant démarre quand tout le monde a voté, ou quand l’hôte appuie sur le bouton.</p>
     <p class="hint" style="text-align:center" id="imitVoteStatus"></p>
     <p class="hint" style="text-align:center">Classement en cours : ${(imit.ranking || []).map(r => `${esc(r.name)} ${r.points} pts`).join(' · ')}</p>
     ${hostNext(imit.round >= imit.totalRounds ? '🏆 Voir le classement final' : `➡️ Round ${imit.round + 1} sur ${imit.totalRounds}`)}`);
@@ -1592,6 +1702,7 @@ function renderImitListen() {
   app.querySelectorAll('.imit-vote').forEach(b => b.onclick = async () => {
     try {
       state = (await api('voteImit', { targetId: b.dataset.player })).state;
+      if (state.phase !== 'imitListen') { showError(''); render(true); return; }
       if (state.imit && state.imit.omitted && imit.entries) state.imit.entries = imit.entries;
       showError(''); updateImitVoteUI();
     } catch(e){ showError(e.message); }
@@ -1602,7 +1713,7 @@ function renderImitFinal() {
   const medals = ['🥇','🥈','🥉'];
   app.innerHTML = `<div class="card">
     <h2 style="text-align:center">🏆 Classement final</h2>
-    <p class="hint" style="text-align:center">20 rounds d’imitation, 100 points par vote reçu.</p>
+    <p class="hint" style="text-align:center">${imit.totalRounds || 20} rounds d’imitation, 100 points par vote reçu.</p>
     ${(imit.ranking || []).map((r, i) => `<div class="rank-row">
       <span>${medals[i] || (i + 1) + '.'}</span>${imitAvatarHtml(r)}
       <span>${esc(r.name)}${r.id === state.meId ? ' (toi)' : ''}</span>
@@ -1610,10 +1721,12 @@ function renderImitFinal() {
     </div>`).join('')}
     ${imit.history && imit.history.length ? `<p class="hint">${imit.history.map(h =>
       `Round ${h.round} : ${esc(h.word)}${h.wordByName ? ' (mot de ' + esc(h.wordByName) + ')' : ''}`).join('<br>')}</p>` : ''}
+    <div id="playersZone">${playersHtml(false)}</div>
     ${state.isHost
       ? '<button class="btn btn-green" id="again">🔁 Rejouer (retour au salon)</button>'
       : '<p class="hint" style="text-align:center">L’hôte peut relancer une partie.</p>'}
   </div>`;
+  bindKickButtons();
   const again = document.getElementById('again');
   if (again) again.onclick = async () => {
     try { state = (await api('resetRoom')).state; render(true); } catch(e){ showError(e.message); }
@@ -1729,7 +1842,7 @@ document.addEventListener('touchend',function(){ ensure(); });
   }
   setInterval(function(){
     try{
-      if(typeof state!=='undefined' && state && state.phaseEndsAt){
+      if(typeof state!=='undefined' && state && state.phase!=='imitListen' && state.phaseEndsAt){
         const left=(state.phaseEndsAt-Date.now())/1000, sec=Math.ceil(left);
         if(left<=15 && left>10 && tickFor!==state.phaseEndsAt+':'+sec){ tickFor=state.phaseEndsAt+':'+sec; tick(); }
         if(left<=10 && left>0 && rangFor!==state.phaseEndsAt){ rangFor=state.phaseEndsAt; window.ringClock(); }

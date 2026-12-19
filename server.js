@@ -9,6 +9,25 @@ const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
 const rooms = new Map(); // code -> room
 const PHASES = ['lobby', 'premise', 'drawing', 'lines', 'dubbing', 'screening'];
+const IMIT_PHASES = ['imitWord', 'imitRecord', 'imitListen'];
+const IMIT_TOTAL_ROUNDS = 20;
+const IMIT_WORDS = [
+  'un chat qui miaule','un chien qui aboie','une sirène de pompiers','un bébé qui pleure',
+  'un lion qui rugit','une poule qui caquette','un train qui démarre','un réveil qui sonne',
+  'un fantôme dans un château','un robot qui parle','une grenouille qui coasse','un cochon qui grogne',
+  'un singe qui crie','une vache qui meugle','un cheval qui hennit','un canard qui cancane',
+  'une chèvre qui bêle','un loup qui hurle','un hibou dans la nuit','une abeille qui bourdonne',
+  'un moustique près de l’oreille','une voiture qui klaxonne','une moto qui accélère','un avion qui décolle',
+  'une fusée qui part','un sous-marin qui plonge','une porte qui grince','un tonnerre qui gronde',
+  'la pluie sur un toit','une tempête en mer','un feu de cheminée','une casserole qui bout',
+  'du pop-corn qui éclate','un ballon qui se dégonfle','une trompette de fête','une guitare électrique',
+  'un tambour de fanfare','un présentateur de foot','un commentateur de course','un vendeur de marché',
+  'un professeur très strict','un bébé qui rit','quelqu’un qui éternue','quelqu’un qui bâille',
+  'quelqu’un qui ronfle','un vampire qui rit','une sorcière qui rit','un pirate qui crie',
+  'un cow-boy qui siffle','un singe qui mange une banane','un éléphant qui barrit','un pingouin qui glisse',
+  'un kangourou qui saute','une tortue très lente','un crabe qui claque ses pinces','un poisson qui fait des bulles',
+  'un dinosaure géant','un dragon qui crache du feu','une licorne magique','un zombie qui avance'
+];
 const MAX_BODY = 64 * 1024 * 1024; // animations jusqu'à 50 feuilles + audio en base64
 
 function code6() {
@@ -140,13 +159,128 @@ function maybeAutoAdvance(room) {
 }
 function playerName(room, id) { const p = room.players.find(x => x.id === id); return p ? p.name : null; }
 
+// ----- Mode Imitation : 20 rounds, mot aléatoire, tous les 5 rounds un
+// joueur tiré au hasard écrit le mot. Vote pour la meilleure imitation,
+// 100 points par vote reçu, classement à la fin. Tout est forcé ici.
+function imitRanking(room) {
+  const imit = room.imit || { scores: {} };
+  return room.players.map(p => ({ id: p.id, name: p.name, avatar: p.avatar, color: p.color,
+      points: (imit.scores && imit.scores[p.id]) || 0 }))
+    .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
+}
+function randomImitWord(room) {
+  let word = IMIT_WORDS[crypto.randomInt(IMIT_WORDS.length)];
+  if (room.imit && room.imit.word === word) word = IMIT_WORDS[(IMIT_WORDS.indexOf(word) + 1) % IMIT_WORDS.length];
+  return word;
+}
+function setupImitRound(room) {
+  const imit = room.imit;
+  imit.recordings = {}; imit.votes = {}; imit.drafts = {};
+  imit.votesAwarded = false;
+  imit.playControl = { playerId: null, playing: false, nonce: 0 };
+  imit.version = token();
+  imit.custom = imit.round % 5 === 0; imit.draftWord = '';
+  if (imit.custom) {
+    let chooser = room.players[crypto.randomInt(room.players.length)];
+    if (room.players.length > 1 && imit.lastChooserId === chooser.id)
+      chooser = room.players[(room.players.indexOf(chooser) + 1) % room.players.length];
+    imit.chooserId = chooser.id; imit.lastChooserId = chooser.id;
+    imit.word = ''; imit.wordById = null;
+    setPhase(room, 'imitWord');
+  } else {
+    imit.chooserId = null; imit.wordById = null;
+    imit.word = randomImitWord(room);
+    setPhase(room, 'imitRecord');
+  }
+}
+function applyImitDrafts(room) {
+  const imit = room.imit; if (!imit || !imit.drafts) return;
+  for (const [playerId, draft] of Object.entries(imit.drafts)) {
+    if (imit.recordings[playerId]) continue;
+    const player = room.players.find(p => p.id === playerId); if (!player) continue;
+    if (draft.audio || draft.fallbackText)
+      imit.recordings[playerId] = { byId: playerId, byName: player.name,
+        audio: draft.audio || null, fallbackText: draft.fallbackText || null };
+  }
+  imit.drafts = {};
+}
+function awardImitVotes(room) {
+  const imit = room.imit; if (!imit || imit.votesAwarded) return;
+  imit.votesAwarded = true;
+  const awarded = {};
+  for (const targetId of Object.values(imit.votes || {})) {
+    if (!room.players.some(p => p.id === targetId)) continue;
+    imit.scores[targetId] = (imit.scores[targetId] || 0) + 100;
+    awarded[targetId] = (awarded[targetId] || 0) + 100;
+  }
+  imit.history.push({ round: imit.round, word: imit.word,
+    wordByName: imit.wordById ? playerName(room, imit.wordById) : null,
+    awarded: Object.entries(awarded).map(([id, points]) => ({ name: playerName(room, id), points })) });
+}
+function advanceImit(room) {
+  const imit = room.imit; if (!imit) return false;
+  if (room.phase === 'imitWord') {
+    if (!imit.word && imit.draftWord) { imit.word = imit.draftWord; imit.wordById = imit.chooserId; }
+    if (!imit.word) { imit.word = randomImitWord(room); imit.wordById = null; }
+    imit.draftWord = '';
+    setPhase(room, 'imitRecord'); return true;
+  }
+  if (room.phase === 'imitRecord') {
+    applyImitDrafts(room);
+    imit.version = token();
+    imit.playControl = { playerId: null, playing: false, nonce: 0 };
+    setPhase(room, 'imitListen'); return true;
+  }
+  if (room.phase === 'imitListen') {
+    awardImitVotes(room);
+    if (imit.round >= IMIT_TOTAL_ROUNDS) { setPhase(room, 'imitFinal'); }
+    else { imit.round++; setupImitRound(room); }
+    return true;
+  }
+  return false;
+}
+function imitDone(room, player) {
+  const imit = room.imit; if (!imit) return false;
+  if (room.phase === 'imitWord') return player.id === imit.chooserId ? !!imit.word : true;
+  if (room.phase === 'imitRecord') return !!imit.recordings[player.id];
+  if (room.phase === 'imitListen') return !!imit.votes[player.id];
+  return false;
+}
+function imitState(room, me, opts) {
+  if (room.mode !== 'imitation' || !room.imit) return null;
+  const imit = room.imit;
+  const inListen = room.phase === 'imitListen';
+  return {
+    round: imit.round, totalRounds: IMIT_TOTAL_ROUNDS, custom: !!imit.custom,
+    word: room.phase === 'imitWord' ? '' : imit.word,
+    wordByName: imit.wordById ? playerName(room, imit.wordById) : null,
+    chooserId: imit.chooserId, chooserName: imit.chooserId ? playerName(room, imit.chooserId) : null,
+    isChooser: me.id === imit.chooserId,
+    myRecorded: !!imit.recordings[me.id],
+    myVote: imit.votes[me.id] || null,
+    votedCount: Object.keys(imit.votes || {}).length,
+    playControl: imit.playControl || { playerId: null, playing: false, nonce: 0 },
+    version: inListen ? (imit.version || null) : null,
+    omitted: !!(inListen && opts.omitImitAudio),
+    // Menu des cris : tous les joueurs, leur imitation du round en cours.
+    entries: (inListen && !opts.omitImitAudio) ? room.players.map(p => {
+      const rec = imit.recordings[p.id];
+      return { playerId: p.id, name: p.name, avatar: p.avatar, color: p.color,
+        audio: rec ? rec.audio : null, fallbackText: rec ? rec.fallbackText : null,
+        hasImitation: !!rec };
+    }) : null,
+    ranking: imitRanking(room),
+    history: room.phase === 'imitFinal' ? imit.history : null
+  };
+}
+
 function roomState(room, me, opts) {
   opts = opts || {};
   const myStory = assignedStory(room, me, room.phase) || room.stories.find(x => x.ownerId === me.id) || null;
   const dubStory = assignedStory(room, me, 'dubbing');
   const dubOwner = dubStory ? room.players.find(p => p.id === dubStory.ownerId) : null;
   const done = {};
-  for (const p of room.players) done[p.id] = storyDoneForPhase(room, p, room.phase);
+  for (const p of room.players) done[p.id] = room.mode === 'imitation' ? imitDone(room, p) : storyDoneForPhase(room, p, room.phase);
   return {
     code: room.code, phase: room.phase, mode: room.mode || 'classique', roundSeconds: room.roundSeconds,
     phaseEndsAt: room.phaseEndsAt, players: room.players.map(publicPlayer),
@@ -162,6 +296,7 @@ function roomState(room, me, opts) {
       lines: dubStory.lines.map((l, i) => ({ index: i, character: l.character, text: l.text, direction: l.direction,
         recorded: !!(dubStory.recordings[i] && dubStory.recordings[i].byId === me.id && (dubStory.recordings[i].audio || dubStory.recordings[i].fallbackText)) }))
     } : null,
+    imit: imitState(room, me, opts),
     screeningVersion: room.phase === 'screening' ? (room.screeningVersion || null) : null,
     screeningControl: room.phase === 'screening' ? Object.assign({ index: 0, playing: false, startedAt: null, pausedElapsedMs: 0, total: room.stories.length }, room.screeningControl || {}, { total: room.stories.length }) : null,
     screeningOmitted: !!(room.phase === 'screening' && opts.omitScreeningAudio),
@@ -184,6 +319,10 @@ function dubDone(room, player) { return storyDoneForPhase(room, player, 'dubbing
 // la partie passe à l'étape suivante. Un F5 après timeout ne rouvre donc
 // jamais l'étape terminée, et aucune soumission tardive n'est acceptée.
 function expirePhaseIfNeeded(room) {
+  if (IMIT_PHASES.includes(room.phase)) {
+    if (!room.phaseEndsAt || Date.now() < room.phaseEndsAt) return false;
+    return advanceImit(room);
+  }
   if (!PHASE_OFFSET.hasOwnProperty(room.phase)) return false;
   if (!room.phaseEndsAt || Date.now() < room.phaseEndsAt) return false;
   applyDrafts(room, room.phase);
@@ -200,7 +339,7 @@ function rejectIfExpired(a, phase) {
 function setPhase(room, phase) {
   room.phase = phase;
   if (phase === 'screening') { room.screeningVersion = token(); room.screeningControl = { index: 0, playing: false, startedAt: null, pausedElapsedMs: 0 }; }
-  room.phaseEndsAt = (phase === 'lobby' || phase === 'screening') ? null : Date.now() + room.roundSeconds * 1000;
+  room.phaseEndsAt = (phase === 'lobby' || phase === 'screening' || phase === 'imitFinal') ? null : Date.now() + room.roundSeconds * 1000;
 }
 
 function auth(body) {
@@ -214,7 +353,7 @@ function auth(body) {
 const api = {
   createRoom(body) {
     const name = clean(body.name, 20) || 'Joueur';
-    const room = { code: code6(), phase: 'lobby', mode: body.mode === 'animation' ? 'animation' : 'classique', roundSeconds: 120, phaseEndsAt: null, players: [], stories: [] };
+    const room = { code: code6(), phase: 'lobby', mode: ['animation','imitation'].includes(body.mode) ? body.mode : 'classique', roundSeconds: 120, phaseEndsAt: null, players: [], stories: [], imit: null };
     const me = { id: crypto.randomUUID(), name, avatar: cleanAvatar(body.avatar),
       color: clean(body.color, 9) || '#7c3aed', host: true, tokenHash: '' };
     const t = token(); me.tokenHash = hash(t);
@@ -239,7 +378,9 @@ const api = {
     // le client qui a déjà cette version garde ses audios, ça évite les saccades de lecture.
     const omit = a.room.phase === 'screening' && a.room.screeningVersion &&
       body.screeningVersion === a.room.screeningVersion;
-    return { state: roomState(a.room, a.me, { omitScreeningAudio: omit }) };
+    const omitImit = a.room.phase === 'imitListen' && a.room.imit && a.room.imit.version &&
+      body.imitVersion === a.room.imit.version;
+    return { state: roomState(a.room, a.me, { omitScreeningAudio: omit, omitImitAudio: omitImit }) };
   },
   leaveRoom(body) {
     const a = auth(body); if (a.error) return a;
@@ -247,6 +388,13 @@ const api = {
     if (!a.room.players.length) rooms.delete(a.room.code);
     else if (a.me.host) a.room.players[0].host = true;
     return { ok: true };
+  },
+  setMode(body) {
+    const a = auth(body); if (a.error) return a;
+    if (!a.me.host) return { error: 'Seul l’hôte peut changer le mode.' };
+    if (a.room.phase !== 'lobby') return { error: 'Le mode se change dans le salon, avant de lancer.' };
+    if (['classique','animation','imitation'].includes(body.mode)) a.room.mode = body.mode;
+    return { state: roomState(a.room, a.me) };
   },
   setRoundSeconds(body) {
     const a = auth(body); if (a.error) return a;
@@ -261,6 +409,16 @@ const api = {
     if (a.room.players.length < 2 && !isTesteur(a.me.name)) return { error: 'En attente d’autres joueurs, minimum 2 pour lancer la partie.' };
     const secs = parseInt(body.seconds != null ? body.seconds : body.roundSeconds, 10);
     if (Number.isFinite(secs)) a.room.roundSeconds = Math.min(600, Math.max(15, secs));
+    if (a.room.mode === 'imitation') {
+      a.room.stories = [];
+      a.room.imit = { round: 1, word: '', wordById: null, chooserId: null, lastChooserId: null,
+        custom: false, recordings: {}, votes: {}, drafts: {}, scores: {}, history: [],
+        votesAwarded: false, version: null, playControl: { playerId: null, playing: false, nonce: 0 } };
+      for (const p of a.room.players) a.room.imit.scores[p.id] = 0;
+      setupImitRound(a.room);
+      return { state: roomState(a.room, a.me) };
+    }
+    a.room.imit = null;
     a.room.stories = a.room.players.map(p => ({ ownerId: p.id, premise: '', drawing: null, frames: [], lines: [], recordings: {}, credits: {}, drafts: {} }));
     setPhase(a.room, 'premise');
     return { state: roomState(a.room, a.me) };
@@ -272,6 +430,7 @@ const api = {
     if (expired && expirePhaseIfNeeded(a.room)) return { state: roomState(a.room, a.me) };
     // Clic périmé : l'auto-skip a déjà fait avancer la partie, on ne saute pas une étape de plus.
     if (body.fromPhase && body.fromPhase !== a.room.phase) return { state: roomState(a.room, a.me) };
+    if (IMIT_PHASES.includes(a.room.phase)) { advanceImit(a.room); return { state: roomState(a.room, a.me) }; }
     applyDrafts(a.room, a.room.phase);
     const i = PHASES.indexOf(a.room.phase);
     if (i >= 0 && i < PHASES.length - 1) setPhase(a.room, PHASES[i + 1]);
@@ -280,8 +439,8 @@ const api = {
   resetRoom(body) {
     const a = auth(body); if (a.error) return a;
     if (!a.me.host) return { error: 'Seul l’hôte peut relancer.' };
-    if (a.room.phase !== 'screening') return { error: 'On ne repart au salon qu’après la projection.' };
-    a.room.stories = []; setPhase(a.room, 'lobby');
+    if (a.room.phase !== 'screening' && a.room.phase !== 'imitFinal') return { error: 'On ne repart au salon qu’après la projection ou le classement.' };
+    a.room.stories = []; a.room.imit = null; setPhase(a.room, 'lobby');
     return { state: roomState(a.room, a.me) };
   },
   screeningPlay(body) {
@@ -313,6 +472,26 @@ const api = {
   saveDraft(body) {
     const a = auth(body); if (a.error) return a;
     const phase = String(body.phase || '');
+    if (phase === 'imitWord' && a.room.phase === 'imitWord' && a.room.imit && a.me.id === a.room.imit.chooserId) {
+      if (a.room.phaseEndsAt && Date.now() >= a.room.phaseEndsAt) {
+        expirePhaseIfNeeded(a.room);
+        return { ok: true, saved: false, state: roomState(a.room, a.me) };
+      }
+      a.room.imit.draftWord = clean(body.word, 80);
+      return { ok: true, saved: !!a.room.imit.draftWord };
+    }
+    if (phase === 'imitRecord' && a.room.phase === 'imitRecord' && a.room.imit) {
+      if (a.room.phaseEndsAt && Date.now() >= a.room.phaseEndsAt) {
+        expirePhaseIfNeeded(a.room);
+        return { ok: true, saved: false, state: roomState(a.room, a.me) };
+      }
+      const audio = body.audio ? String(body.audio) : null;
+      const fallbackText = clean(body.fallbackText, 300) || null;
+      if (audio && !validAudioData(audio)) return { ok: true, saved: false };
+      if (!audio && !fallbackText) return { ok: true, saved: false };
+      a.room.imit.drafts[a.me.id] = { audio, fallbackText };
+      return { ok: true, saved: true };
+    }
     // Brouillon accepté uniquement pendant sa manche et avant la fin du temps :
     // après timeout, aucun redessin ni resoumission, même via un brouillon.
     if (phase !== a.room.phase || !PHASE_OFFSET.hasOwnProperty(phase)) return { ok: true, saved: false };
@@ -396,6 +575,61 @@ const api = {
     }
     maybeAutoAdvance(a.room);
     return { state: roomState(a.room, a.me) };
+  },
+  submitImitWord(body) {
+    const a = auth(body); if (a.error) return a;
+    const expired = rejectIfExpired(a, 'imitWord'); if (expired) return expired;
+    if (a.room.phase !== 'imitWord' || !a.room.imit) return { state: roomState(a.room, a.me) };
+    if (a.me.id !== a.room.imit.chooserId) return { error: 'C’est au joueur tiré au sort d’écrire le mot.' };
+    const word = clean(body.word, 80);
+    if (!word) return { error: 'Écris un mot à imiter.' };
+    a.room.imit.word = word; a.room.imit.wordById = a.me.id;
+    setPhase(a.room, 'imitRecord');
+    return { state: roomState(a.room, a.me) };
+  },
+  submitImitRecording(body) {
+    const a = auth(body); if (a.error) return a;
+    const expired = rejectIfExpired(a, 'imitRecord'); if (expired) return expired;
+    if (a.room.phase !== 'imitRecord' || !a.room.imit) return { state: roomState(a.room, a.me) };
+    const audio = body.audio ? String(body.audio) : null;
+    const fallbackText = clean(body.fallbackText, 300) || null;
+    if (!audio && !fallbackText) return { error: 'Enregistre ton imitation ou écris un texte.' };
+    if (audio && !validAudioData(audio)) return { error: 'Audio invalide, vide ou trop lourd. Réenregistre ton imitation.' };
+    const prev = a.room.imit.recordings[a.me.id];
+    a.room.imit.recordings[a.me.id] = { byId: a.me.id, byName: a.me.name,
+      audio: audio || (prev ? prev.audio : null),
+      fallbackText: fallbackText || (prev ? prev.fallbackText : null) };
+    delete a.room.imit.drafts[a.me.id];
+    if (a.room.players.every(p => a.room.imit.recordings[p.id])) advanceImit(a.room);
+    return { state: roomState(a.room, a.me) };
+  },
+  voteImit(body) {
+    const a = auth(body); if (a.error) return a;
+    const expired = rejectIfExpired(a, 'imitListen'); if (expired) return expired;
+    if (a.room.phase !== 'imitListen' || !a.room.imit) return { state: roomState(a.room, a.me) };
+    const targetId = String(body.targetId || '');
+    if (!a.room.players.some(p => p.id === targetId)) return { error: 'Joueur introuvable.' };
+    if (targetId === a.me.id && a.room.players.length > 1) return { error: 'Vote pour un autre joueur que toi.' };
+    a.room.imit.votes[a.me.id] = targetId;
+    return { state: roomState(a.room, a.me, { omitImitAudio: true }) };
+  },
+  imitPlay(body) {
+    const a = auth(body); if (a.error) return a;
+    if (a.room.phase !== 'imitListen' || !a.room.imit) return { error: 'Pas en écoute des imitations.' };
+    if (!a.me.host) return { error: 'Seul l’hôte peut appuyer sur Play.' };
+    const targetId = String(body.targetId || '');
+    if (!a.room.players.some(p => p.id === targetId)) return { error: 'Joueur introuvable.' };
+    const c = a.room.imit.playControl || (a.room.imit.playControl = { playerId: null, playing: false, nonce: 0 });
+    c.playerId = targetId; c.playing = true; c.nonce = (c.nonce || 0) + 1;
+    return { state: roomState(a.room, a.me, { omitImitAudio: true }) };
+  },
+  imitStop(body) {
+    const a = auth(body); if (a.error) return a;
+    if (a.room.phase !== 'imitListen' || !a.room.imit) return { error: 'Pas en écoute des imitations.' };
+    if (!a.me.host) return { error: 'Seul l’hôte peut arrêter la lecture.' };
+    const c = a.room.imit.playControl || (a.room.imit.playControl = { playerId: null, playing: false, nonce: 0 });
+    c.playing = false; c.nonce = (c.nonce || 0) + 1;
+    return { state: roomState(a.room, a.me, { omitImitAudio: true }) };
   }
 };
 

@@ -281,14 +281,14 @@ function renderPremise() {
     ${hostNext('➡️ Manche suivante : le dessin')}`);
   document.getElementById('send').onclick = async () => {
     try { state = (await api('submitPremise', { premise: document.getElementById('premise').value })).state;
-      showError(''); document.getElementById('send').textContent = '✅ Envoyé ! Tu peux encore modifier.';
+      showError(''); if (state.phase !== 'premise') return render(true); document.getElementById('send').textContent = '✅ Envoyé ! En attente des autres…';
     } catch(e){ showError(e.message); }
   };
 }
 
 function renderDrawing() {
   const isAnim = state.mode === 'animation';
-  shell(isAnim ? '🎞️ Anime ton histoire' : '🎨 Dessine ton histoire', `
+  shell(isAnim ? '🎞️ Anime l’histoire de ' + esc(state.myStory ? state.myStory.ownerName : '') : '🎨 Dessine l’histoire de ' + esc(state.myStory ? state.myStory.ownerName : ''), `
     <p class="hint">« ${esc(state.myStory ? state.myStory.premise : '')} »</p>
     ${isAnim ? `<div class="anim-bar">
       <button class="tool" id="prevFrame">◀</button>
@@ -323,7 +323,8 @@ function renderDrawing() {
       if (isAnim) { saveCurrentFrame(ctl); payload = { frames: animFrames.map(f => f || blankFrame()) }; }
       else payload = { drawing: ctl.exportData() };
       state = (await api('submitDrawing', payload)).state;
-      document.getElementById('send').textContent = '✅ Envoyé ! Tu peux encore modifier.';
+      if (state.phase !== 'drawing') return render(true);
+      document.getElementById('send').textContent = '✅ Envoyé ! En attente des autres…';
     } catch(e){ showError(e.message); }
   };
 }
@@ -489,7 +490,7 @@ function renderLines() {
   const existing = (state.myStory && state.myStory.lines.length) ? state.myStory.lines : [{}];
   shell('💬 Écris les dialogues', `
     ${animImgHtml(state.myStory ? state.myStory.frames : null, state.myStory ? state.myStory.drawing : null)}
-    <p class="hint">Un ami va doubler ces répliques sans voir ton dessin. Sois cruel.</p>
+    <p class="hint">Tu écris les dialogues de l’histoire de <b>${esc(state.myStory ? state.myStory.ownerName : '')}</b>. Un autre ami va les doubler sans voir le dessin. Sois cruel.</p>
     <div id="rows">${existing.map(lineRow).join('')}</div>
     <button class="btn btn-grey" id="add">➕ Ajouter une réplique (6 max)</button>
     <button class="btn btn-green" id="send">Valider mes dialogues</button>
@@ -722,6 +723,7 @@ function renderScreening() {
     (state.screening || []).map((s, si) => `<div class="card screen screen-card" data-story="${si}">
       <h2>L’histoire de ${esc(s.ownerName)}</h2>
       <p class="hint">« ${esc(s.premise)} »</p>
+      ${s.credits ? `<p class="hint">✍️ Histoire : ${esc(s.credits.premiseBy || s.ownerName)} · 🎨 Dessin : ${esc(s.credits.drawingBy || '?')} · 💬 Dialogues : ${esc(s.credits.linesBy || '?')} · 🎤 Doublage : ${esc(s.credits.dubbingBy || '?')}</p>` : ''}
       ${state.mode === 'animation' && s.frames && s.frames.length
         ? `<p class="hint">🎞️ ${s.frames.length} feuille${s.frames.length > 1 ? 's' : ''}, environ ${formatSeconds(s.frames.length * FRAME_MS / 1000)} secondes, en boucle</p>` : ''}
       ${(s.frames && s.frames.length) || s.drawing ? animImgHtml(s.frames, s.drawing, false) : '<p class="hint">(pas de dessin)</p>'}

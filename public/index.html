@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Dessine &amp; Double !</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family:"Comic Sans MS","Chalkboard SE","Segoe UI",system-ui,sans-serif;
+    background:linear-gradient(160deg,#6d28d9,#2563eb 60%,#06b6d4); min-height:100vh; color:#1e1b4b; }
+  .wrap { max-width:640px; margin:0 auto; padding:16px 14px 40px; }
+  h1.logo { text-align:center; color:#fff; font-size:42px; margin:18px 0 4px; letter-spacing:.5px;
+    text-shadow:0 3px 0 #4c1d95,0 6px 14px rgba(0,0,0,.35); transform:rotate(-2deg); }
+  .tagline { text-align:center; color:#e0e7ff; margin:0 0 18px; font-size:15px; }
+  .card { background:#fff; border-radius:22px; padding:18px; box-shadow:0 10px 28px rgba(30,27,75,.35); margin-bottom:16px; }
+  .card h2 { margin:0 0 12px; font-size:22px; }
+  label { display:block; font-weight:bold; margin:12px 0 6px; }
+  input[type=text], textarea, select { width:100%; padding:13px; font-size:17px; border:3px solid #c7d2fe;
+    border-radius:14px; font-family:inherit; background:#eef2ff; }
+  input:focus, textarea:focus, select:focus { outline:none; border-color:#7c3aed; }
+  .avatars { display:flex; gap:8px; flex-wrap:wrap; }
+  .avatars button { font-size:28px; width:54px; height:54px; border-radius:16px; border:3px solid #e0e7ff; background:#eef2ff; cursor:pointer; }
+  .avatars button.sel { border-color:#7c3aed; background:#ddd6fe; transform:scale(1.08); }
+  .avatars button img, .av img { width:100%; height:100%; object-fit:cover; border-radius:13px; display:block; }
+  .av { overflow:hidden; }
+  .pdp-btn { margin-top:10px; }
+  .btn { display:block; width:100%; padding:16px; font-size:20px; font-weight:bold; font-family:inherit;
+    border:none; border-radius:18px; cursor:pointer; margin-top:14px; color:#fff;
+    box-shadow:0 5px 0 rgba(0,0,0,.25); transition:transform .08s; }
+  .btn:active { transform:translateY(3px); box-shadow:0 2px 0 rgba(0,0,0,.25); }
+  .btn-green { background:linear-gradient(#22c55e,#16a34a); }
+  .btn-orange { background:linear-gradient(#fb923c,#ea580c); }
+  .btn-purple { background:linear-gradient(#a855f7,#7c3aed); }
+  .btn-grey { background:linear-gradient(#94a3b8,#64748b); font-size:16px; padding:12px; }
+  .btn:disabled { opacity:.45; }
+  .code { text-align:center; font-size:46px; font-weight:bold; letter-spacing:8px; color:#6d28d9; margin:6px 0; }
+  .players { list-style:none; margin:0; padding:0; }
+  .players li { display:flex; align-items:center; gap:10px; padding:10px 6px; border-bottom:2px dashed #e0e7ff; font-size:18px; }
+  .players .av { font-size:28px; width:46px; height:46px; border-radius:50%; display:flex; align-items:center; justify-content:center; }
+  .badge { margin-left:auto; font-size:13px; background:#fef3c7; border-radius:10px; padding:3px 9px; }
+  .done { color:#16a34a; font-weight:bold; margin-left:auto; }
+  .timer { text-align:center; font-size:20px; font-weight:bold; color:#fff; margin:8px 0; }
+  .hint { color:#475569; font-size:15px; }
+  .error { background:#fee2e2; color:#991b1b; border-radius:14px; padding:12px; margin-top:12px; font-weight:bold; display:none; }
+  canvas#draw { width:100%; aspect-ratio:4/3; background:#fff; border:3px solid #c7d2fe; border-radius:16px; touch-action:none; display:block; }
+  .tools { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; align-items:center; }
+  .swatch { width:38px; height:38px; border-radius:50%; border:3px solid #fff; box-shadow:0 0 0 2px #cbd5e1; cursor:pointer; padding:0; }
+  .swatch.sel { box-shadow:0 0 0 3px #7c3aed; transform:scale(1.12); }
+  .tool { padding:10px 13px; border-radius:13px; border:3px solid #c7d2fe; background:#eef2ff; font-family:inherit; font-weight:bold; cursor:pointer; font-size:15px; }
+  .tool.sel { border-color:#7c3aed; background:#ddd6fe; }
+  input[type=range] { flex:1; min-width:90px; }
+  .line-row { border:2px dashed #c7d2fe; border-radius:16px; padding:12px; margin-bottom:12px; }
+  .dub-line { background:#eef2ff; border-radius:16px; padding:14px; margin-bottom:14px; }
+  .dub-line .who { font-weight:bold; color:#6d28d9; }
+  .dub-line .txt { font-size:20px; margin:6px 0; }
+  .dir { display:inline-block; background:#fde68a; border-radius:10px; padding:2px 10px; font-size:14px; font-weight:bold; }
+  .screen img { width:100%; border-radius:16px; border:3px solid #c7d2fe; }
+  audio { width:100%; margin-top:8px; }
+  .rec-dot { color:#dc2626; font-weight:bold; }
+.modes { display:flex; gap:10px; margin-top:6px; }
+  .modes button { flex:1; padding:16px 8px; border-radius:16px; border:3px solid #c7d2fe; background:#eef2ff; font-family:inherit; font-weight:bold; font-size:17px; cursor:pointer; }
+  .modes button.sel { border-color:#7c3aed; background:#ddd6fe; transform:scale(1.03); }
+  .mode-badge { text-align:center; font-size:19px; font-weight:bold; color:#6d28d9; background:#ede9fe; border-radius:14px; padding:10px; margin-bottom:12px; }
+  .canvas-wrap { position:relative; }
+  .canvas-wrap img.onion { position:absolute; inset:0; width:100%; height:100%; object-fit:fill; opacity:.28; border-radius:16px; pointer-events:none; }
+  .canvas-wrap canvas#draw { position:relative; background:transparent; }
+  .anim-bar { display:flex; gap:8px; align-items:center; justify-content:center; flex-wrap:wrap; margin:12px 0; }
+  .anim-count { font-weight:bold; font-size:18px; min-width:74px; text-align:center; }
+  .anim-duration { background:#ede9fe; border:3px solid #a855f7; border-radius:16px; padding:14px;
+    text-align:center; font-size:20px; font-weight:bold; color:#6d28d9; margin:12px 0; }
+  .dub-line.playing { outline:4px solid #a855f7; background:#ede9fe; }
+  .screen-controls { display:flex; gap:10px; margin-top:12px; }
+  .screen-controls .btn { margin-top:0; flex:1; }
+  .screen-controls .btn-replay { flex:0 0 34%; }
+  .byline{text-align:center;color:#fff;opacity:.85;font-weight:700;margin-top:-8px;margin-bottom:16px;letter-spacing:1px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 class="logo">🎨 Dessine &amp; Double ! 🎤</h1>
+  <p class="byline">by Matteo T</p>
+  <p class="tagline">Écris une histoire, dessine-la, et laisse tes amis la doubler sans rien comprendre.</p>
+  <div id="app"></div>
+  <div class="error" id="error"></div>
+</div>
+
+<script>
+const app = document.getElementById('app');
+const errBox = document.getElementById('error');
+let me = JSON.parse(localStorage.getItem('dd-me') || 'null'); // {code, playerId, token}
+let state = null, lastPhase = null, pollTimer = null;
+let chosenAvatar = '🦊';
+let chosenMode = 'classique';
+let animFrames = [], animIdx = 0, animTimer = null, animPlaying = false, screenTimers = [];
+const FRAME_MS = 300; // durée d'une feuille à la projection
+let screeningPlayers = [];
+let pendingRecordings = {}; // index -> dataURL en attente de réécoute/envoi
+let activeRecording = false;
+function formatSeconds(sec) {
+  return sec.toFixed(1).replace('.', ',').replace(',0', '');
+}
+
+function showError(msg) { errBox.textContent = msg; errBox.style.display = msg ? 'block' : 'none'; }
+async function api(action, body) {
+  const r = await fetch('/api/' + action, { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(Object.assign({}, me || {}, body || {})) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Erreur de connexion au serveur.');
+  return data;
+}
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+/* ---------- Accueil ---------- */
+function renderHome() {
+  lastPhase = 'home';
+  const avatars = ['🦊','🐸','🦄','🐙','🤖','👽','🦖','🐼','🍕','🚀'];
+  app.innerHTML = `
+  <div class="card">
+    <h2>Qui es-tu ?</h2>
+    <label for="name">Ton pseudo</label>
+    <input type="text" id="name" maxlength="20" placeholder="Ex. Matt" autocomplete="off">
+    <label>Ton avatar</label>
+    <div class="avatars">${avatars.map(a=>`<button data-av="${a}" class="${a===chosenAvatar?'sel':''}">${a}</button>`).join('')}${chosenAvatar.startsWith('data:')?`<button data-av="pdp" class="sel"><img src="${chosenAvatar}" alt="Ta photo"></button>`:''}</div>
+    <label class="btn btn-purple pdp-btn" for="pdp">📷 Importer ma photo de profil</label>
+    <input type="file" id="pdp" accept="image/*" style="display:none">
+    <label>Mode de jeu</label>
+    <div class="modes">
+      <button data-mode="classique" class="${chosenMode==='classique'?'sel':''}">🎨 Classique</button>
+      <button data-mode="animation" class="${chosenMode==='animation'?'sel':''}">🎞️ Animation</button>
+    </div>
+    <p class="hint" id="modeHint">${chosenMode==='animation' ? 'Dessine une animation feuille par feuille, 50 feuilles maximum.' : 'Un dessin par histoire, comme d’habitude.'}</p>
+    <button class="btn btn-green" id="create">🎉 Créer un salon</button>
+  </div>
+  <div class="card">
+    <h2>Rejoindre des amis</h2>
+    <label for="joinCode">Code du salon (6 lettres)</label>
+    <input type="text" id="joinCode" maxlength="6" placeholder="ABCDEF" style="text-transform:uppercase;letter-spacing:4px;font-size:22px;text-align:center" autocomplete="off">
+    <button class="btn btn-orange" id="join">🚪 Rejoindre avec un code</button>
+    
+  </div>`;
+  app.querySelectorAll('[data-av]').forEach(b => b.onclick = () => {
+    if (b.dataset.av !== 'pdp') chosenAvatar = b.dataset.av;
+    app.querySelectorAll('[data-av]').forEach(x => x.classList.toggle('sel', x === b));
+  });
+  document.getElementById('pdp').onchange = (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+      const x = c.getContext('2d'); const m = Math.min(img.width, img.height);
+      x.drawImage(img, (img.width-m)/2, (img.height-m)/2, m, m, 0, 0, 128, 128);
+      chosenAvatar = c.toDataURL('image/jpeg', 0.85);
+      const pseudo = document.getElementById('name').value;
+      renderHome(); document.getElementById('name').value = pseudo;
+    };
+    img.src = URL.createObjectURL(f);
+  };
+  app.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
+    chosenMode = b.dataset.mode;
+    app.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('sel', x === b));
+    document.getElementById('modeHint').textContent = chosenMode === 'animation'
+      ? 'Dessine une animation feuille par feuille, 50 feuilles maximum.'
+      : 'Un dessin par histoire, comme d’habitude.';
+  });
+  const name = () => document.getElementById('name').value.trim() || 'Joueur';
+  document.getElementById('create').onclick = async () => {
+    try { showError(''); const d = await api('createRoom', { name:name(), avatar:chosenAvatar, mode:chosenMode });
+      me = { code:d.code, playerId:d.playerId, token:d.token };
+      localStorage.setItem('dd-me', JSON.stringify(me)); state = d.state; startPolling(); render();
+    } catch(e){ showError(e.message); }
+  };
+  document.getElementById('join').onclick = async () => {
+    try { showError(''); const code = document.getElementById('joinCode').value.trim().toUpperCase();
+      const d = await api('joinRoom', { code, name:name(), avatar:chosenAvatar });
+      me = { code:d.code, playerId:d.playerId, token:d.token };
+      localStorage.setItem('dd-me', JSON.stringify(me)); state = d.state; startPolling(); render();
+    } catch(e){ showError(e.message); }
+  };
+}
+
+/* ---------- Synchro ---------- */
+let pollInFlight = false;
+function startPolling() {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    if (!me || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const d = await api('getState', { screeningVersion: state ? state.screeningVersion : null });
+      // À la projection, le serveur n'envoie les voix qu'une fois : on garde celles déjà reçues
+      if (d.state.screeningOmitted && state && state.screening) d.state.screening = state.screening;
+      state = d.state; render();
+    }
+    catch(e) { /* salon disparu */ me = null; localStorage.removeItem('dd-me'); clearInterval(pollTimer); renderHome(); }
+    finally { pollInFlight = false; }
+  }, 1500);
+}
+function timerHtml() {
+  if (!state.phaseEndsAt) return '';
+  const left = Math.max(0, Math.round((state.phaseEndsAt - Date.now())/1000));
+  return `<div class="timer">⏱️ ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}</div>`;
+}
+function playersHtml(showDone) {
+  return `<ul class="players">${state.players.map(p => `<li>
+    <span class="av" style="background:${esc(p.color)}22">${p.avatar && p.avatar.startsWith('data:') ? `<img src="${p.avatar}" alt="">` : esc(p.avatar)}</span> ${esc(p.name)}
+    ${p.id===state.meId?'<span class="badge">toi</span>':''}
+    ${p.host?'<span class="badge">👑 hôte</span>':''}
+    ${showDone && state.done[p.id] ? '<span class="done">✅ fini</span>' : ''}
+  </li>`).join('')}</ul>`;
+}
+function hostNext(label) {
+  return state.isHost ? `<button class="btn btn-purple" id="next">${label}</button>`
+    : `<p class="hint" style="text-align:center">En attente de l’hôte…</p>`;
+}
+function bindNext() {
+  const b = document.getElementById('next');
+  if (b) b.onclick = async () => { try { state = (await api('advancePhase')).state; render(true); } catch(e){ showError(e.message); } };
+}
+
+/* ---------- Écrans ---------- */
+function render(force) {
+  if (!state) return renderHome();
+  const phaseChanged = state.phase !== lastPhase;
+  if (!phaseChanged && !force && state.phase !== 'lobby') {
+    // Ne pas écraser ce que le joueur est en train de taper/dessiner :
+    // on met juste à jour le minuteur et les « fini ».
+    const t = document.getElementById('timerZone'); if (t) t.innerHTML = timerHtml();
+    const pz = document.getElementById('playersZone'); if (pz) pz.innerHTML = playersHtml(true);
+    return;
+  }
+  // Vrai changement d'écran seulement : on arrête les animations/voix de l'écran précédent
+  screenTimers.forEach(t => clearInterval(t)); screenTimers = [];
+  stopScreeningPlayers();
+  frameRegistry = [];
+  lastPhase = state.phase;
+  ({ lobby:renderLobby, premise:renderPremise, drawing:renderDrawing,
+     lines:renderLines, dubbing:renderDubbing, screening:renderScreening }[state.phase] || renderHome)();
+}
+
+function renderLobby() {
+  const mePlayer = state.players.find(p => p.id === state.meId);
+  const canStart = state.players.length >= 2 || (mePlayer && mePlayer.name.trim().toLowerCase() === 'testeur');
+  app.innerHTML = `<div class="card">
+    <h2 style="text-align:center">Code du salon</h2>
+    <div class="code">${esc(state.code)}</div>
+    <button class="btn btn-grey" id="copy">📋 Copier le code</button>
+    <div class="mode-badge">${state.mode === 'animation' ? '🎞️ Mode Animation' : '🎨 Mode Classique'}</div>
+    <p class="hint" style="text-align:center">Donne ce code à tes amis (2 à 12 joueurs).</p>
+    ${!canStart ? '<p class="hint" style="text-align:center;font-weight:bold;color:#b45309">En attente d’autres joueurs, minimum 2</p>' : ''}
+    ${playersHtml(false)}
+    ${state.isHost ? `<label for="secs">Temps par manche (secondes)</label>
+      <input type="text" id="secs" inputmode="numeric" value="${state.roundSeconds}">
+      <button class="btn btn-green" id="start" ${!canStart ? 'disabled' : ''}>▶️ Lancer la partie (${state.players.length} joueur${state.players.length>1?'s':''})</button>`
+      : '<p class="hint" style="text-align:center">En attente que l’hôte lance la partie…</p>'}
+    <button class="btn btn-grey" id="leave">Quitter le salon</button>
+  </div>`;
+  document.getElementById('copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(state.code);
+  document.getElementById('leave').onclick = async () => {
+    try { await api('leaveRoom'); } catch(e){}
+    me = null; localStorage.removeItem('dd-me'); clearInterval(pollTimer); renderHome();
+  };
+  const start = document.getElementById('start');
+  if (start) start.onclick = async () => {
+    try { await api('setRoundSeconds', { seconds: document.getElementById('secs').value });
+      state = (await api('startGame')).state; render(true);
+    } catch(e){ showError(e.message); }
+  };
+}
+
+function shell(title, inner) {
+  app.innerHTML = `<div class="card"><h2>${title}</h2><div id="timerZone">${timerHtml()}</div>${inner}
+    <div id="playersZone">${playersHtml(true)}</div></div>`;
+  bindNext();
+}
+
+function renderPremise() {
+  shell('✍️ Écris ton histoire', `
+    <p class="hint">Une phrase de départ débile, c’est parfait. Ex. « Un pingouin braque une boulangerie avec une baguette. »</p>
+    <textarea id="premise" rows="3" maxlength="300" placeholder="Il était une fois…">${esc(state.myStory ? state.myStory.premise : '')}</textarea>
+    <button class="btn btn-green" id="send">Valider mon histoire</button>
+    ${hostNext('➡️ Manche suivante : le dessin')}`);
+  document.getElementById('send').onclick = async () => {
+    try { state = (await api('submitPremise', { premise: document.getElementById('premise').value })).state;
+      showError(''); document.getElementById('send').textContent = '✅ Envoyé ! Tu peux encore modifier.';
+    } catch(e){ showError(e.message); }
+  };
+}
+
+function renderDrawing() {
+  const isAnim = state.mode === 'animation';
+  shell(isAnim ? '🎞️ Anime ton histoire' : '🎨 Dessine ton histoire', `
+    <p class="hint">« ${esc(state.myStory ? state.myStory.premise : '')} »</p>
+    ${isAnim ? `<div class="anim-bar">
+      <button class="tool" id="prevFrame">◀</button>
+      <span class="anim-count" id="frameCount">1/50</span>
+      <button class="tool" id="nextFrame">▶</button>
+      <button class="tool" id="addFrame">➕ Feuille</button>
+      <button class="tool" id="delFrame">🗑️ Supprimer</button>
+      <button class="tool" id="preview">▶️ Aperçu</button>
+      <select id="animSpeed" style="width:auto;padding:9px">
+        <option value="600">Lent</option><option value="300" selected>Normal</option><option value="150">Rapide</option>
+      </select>
+    </div>
+    <img id="previewImg" style="display:none;width:100%;aspect-ratio:4/3;object-fit:fill;border:3px solid #c7d2fe;border-radius:16px;background:#fff">
+    <div class="canvas-wrap" id="canvasWrap"><img class="onion" id="onion" style="display:none"><canvas id="draw" width="800" height="600"></canvas></div>`
+    : '<canvas id="draw" width="800" height="600"></canvas>'}
+    <div class="tools" id="colors"></div>
+    <div class="tools">
+      <button class="tool sel" id="brush">🖌️ Pinceau</button>
+      <button class="tool" id="fill">🪣 Pot</button>
+      <button class="tool" id="eraser">🧽 Gomme</button>
+      <input type="range" id="size" min="2" max="40" value="8">
+      <button class="tool" id="undo">↩️ Annuler</button>
+      <button class="tool" id="clear">🗑️ Tout effacer</button>
+    </div>
+    <button class="btn btn-green" id="send">${isAnim ? 'Valider mon animation' : 'Valider mon dessin'}</button>
+    ${hostNext('➡️ Manche suivante : les dialogues')}`);
+  const ctl = initCanvas(isAnim);
+  if (isAnim) initAnimation(ctl);
+  document.getElementById('send').onclick = async () => {
+    try {
+      let payload;
+      if (isAnim) { saveCurrentFrame(ctl); payload = { frames: animFrames.map(f => f || blankFrame()) }; }
+      else payload = { drawing: ctl.exportData() };
+      state = (await api('submitDrawing', payload)).state;
+      document.getElementById('send').textContent = '✅ Envoyé ! Tu peux encore modifier.';
+    } catch(e){ showError(e.message); }
+  };
+}
+
+function blankFrame() {
+  const c = document.createElement('canvas'); c.width = 800; c.height = 600;
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,800,600);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+function saveCurrentFrame(ctl) { animFrames[animIdx] = ctl.exportData(); }
+function initAnimation(ctl) {
+  const saved = (state.myStory && state.myStory.frames && state.myStory.frames.length) ? state.myStory.frames : null;
+  animFrames = saved ? saved.slice(0, 50) : [null];
+  animIdx = 0; animPlaying = false; clearTimeout(animTimer);
+  const count = document.getElementById('frameCount');
+  const onion = document.getElementById('onion');
+  function show() {
+    count.textContent = (animIdx + 1) + '/' + animFrames.length + ' · max 50';
+    ctl.loadFrame(animFrames[animIdx]);
+    if (animIdx > 0 && animFrames[animIdx - 1]) { onion.src = animFrames[animIdx - 1]; onion.style.display = 'block'; }
+    else onion.style.display = 'none';
+    document.getElementById('addFrame').disabled = animFrames.length >= 50;
+  }
+  function stopPreview() {
+    animPlaying = false; clearTimeout(animTimer);
+    document.getElementById('previewImg').style.display = 'none';
+    document.getElementById('canvasWrap').style.display = 'block';
+    document.getElementById('preview').textContent = '▶️ Aperçu';
+  }
+  document.getElementById('prevFrame').onclick = () => { stopPreview(); saveCurrentFrame(ctl); animIdx = Math.max(0, animIdx - 1); show(); };
+  document.getElementById('nextFrame').onclick = () => { stopPreview(); saveCurrentFrame(ctl); animIdx = Math.min(animFrames.length - 1, animIdx + 1); show(); };
+  document.getElementById('addFrame').onclick = () => {
+    stopPreview(); saveCurrentFrame(ctl);
+    if (animFrames.length >= 50) return showError('50 feuilles maximum.');
+    animFrames.splice(animIdx + 1, 0, null); animIdx++; show();
+  };
+  document.getElementById('delFrame').onclick = () => {
+    stopPreview();
+    if (animFrames.length <= 1) { animFrames = [null]; animIdx = 0; }
+    else { animFrames.splice(animIdx, 1); animIdx = Math.min(animIdx, animFrames.length - 1); }
+    show();
+  };
+  document.getElementById('preview').onclick = () => {
+    if (animPlaying) return stopPreview();
+    saveCurrentFrame(ctl);
+    const frames = animFrames.map(f => f || blankFrame());
+    const img = document.getElementById('previewImg');
+    document.getElementById('canvasWrap').style.display = 'none';
+    img.style.display = 'block';
+    document.getElementById('preview').textContent = '⏸️ Pause';
+    animPlaying = true; let i = 0; img.src = frames[0];
+    const speed = () => +document.getElementById('animSpeed').value;
+    // Boucle sans fin : après la dernière feuille, on repart à la première
+    const tick = () => { if (!animPlaying) return; i = (i + 1) % frames.length; img.src = frames[i]; animTimer = setTimeout(tick, speed()); };
+    animTimer = setTimeout(tick, speed());
+  };
+  show();
+}
+
+function initCanvas(isAnim) {
+  const c = document.getElementById('draw'), ctx = c.getContext('2d');
+  if (!isAnim) { ctx.fillStyle = '#fff'; ctx.fillRect(0,0,c.width,c.height); }
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  let color = '#111827', tool = 'brush', drawing = false, last = null;
+  const history = [];
+  const colors = ['#111827','#ef4444','#f97316','#facc15','#22c55e','#06b6d4','#2563eb','#a855f7','#ec4899','#92400e','#ffffff'];
+  const zone = document.getElementById('colors');
+  zone.innerHTML = colors.map(col => `<button class="swatch ${col===color?'sel':''}" data-col="${col}" style="background:${col}"></button>`).join('');
+  zone.querySelectorAll('.swatch').forEach(b => b.onclick = () => {
+    color = b.dataset.col; if (tool === 'eraser') setTool('brush');
+    zone.querySelectorAll('.swatch').forEach(x => x.classList.toggle('sel', x === b));
+  });
+  function setTool(t){ tool = t;
+    ['brush','fill','eraser'].forEach(id => document.getElementById(id).classList.toggle('sel', id === t)); }
+  document.getElementById('brush').onclick = () => setTool('brush');
+  document.getElementById('fill').onclick = () => setTool('fill');
+  document.getElementById('eraser').onclick = () => setTool('eraser');
+  document.getElementById('clear').onclick = () => { push(); if (isAnim) ctx.clearRect(0,0,c.width,c.height); else { ctx.fillStyle='#fff'; ctx.fillRect(0,0,c.width,c.height); } };
+  document.getElementById('undo').onclick = () => {
+    const prev = history.pop(); if (!prev) return;
+    const img = new Image(); img.onload = () => { ctx.clearRect(0,0,c.width,c.height); ctx.drawImage(img,0,0); };
+    img.src = prev;
+  };
+  function push(){ history.push(c.toDataURL()); if (history.length > 25) history.shift(); }
+  function pos(e){ const r = c.getBoundingClientRect();
+    return { x:(e.clientX-r.left)*c.width/r.width, y:(e.clientY-r.top)*c.height/r.height }; }
+  function floodFill(sx, sy, hex) {
+    const img = ctx.getImageData(0,0,c.width,c.height), d = img.data;
+    const i0 = (Math.floor(sy)*c.width + Math.floor(sx))*4;
+    const target = [d[i0],d[i0+1],d[i0+2],d[i0+3]];
+    const fill = [parseInt(hex.slice(1,3),16), parseInt(hex.slice(3,5),16), parseInt(hex.slice(5,7),16)];
+    if (target[3] > 200 && fill.every((v,i)=>Math.abs(target[i]-v)<8)) return;
+    const stack = [[Math.floor(sx),Math.floor(sy)]], seen = new Set();
+    while (stack.length) { const [x,y] = stack.pop(); const k = y*c.width+x;
+      if (x<0||y<0||x>=c.width||y>=c.height||seen.has(k)) continue; seen.add(k);
+      const i = k*4;
+      if (Math.abs(d[i+3]-target[3])>24||(target[3]>24&&(Math.abs(d[i]-target[0])>24||Math.abs(d[i+1]-target[1])>24||Math.abs(d[i+2]-target[2])>24))) continue;
+      d[i]=fill[0]; d[i+1]=fill[1]; d[i+2]=fill[2]; d[i+3]=255;
+      stack.push([x+1,y],[x-1,y],[x,y+1],[x,y-1]); }
+    ctx.putImageData(img,0,0);
+  }
+  c.addEventListener('pointerdown', e => { e.preventDefault(); c.setPointerCapture(e.pointerId);
+    push(); const p = pos(e);
+    if (tool === 'fill') { floodFill(p.x, p.y, color); return; }
+    drawing = true; last = p;
+    ctx.globalCompositeOperation = (isAnim && tool === 'eraser') ? 'destination-out' : 'source-over';
+    ctx.strokeStyle = tool === 'eraser' ? '#fff' : color;
+    ctx.lineWidth = document.getElementById('size').value * (tool === 'eraser' ? 2.5 : 1);
+    ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(p.x+0.1,p.y+0.1); ctx.stroke();
+  });
+  c.addEventListener('pointermove', e => { if (!drawing) return; e.preventDefault();
+    const p = pos(e); ctx.beginPath(); ctx.moveTo(last.x,last.y); ctx.lineTo(p.x,p.y); ctx.stroke(); last = p; });
+  ['pointerup','pointercancel'].forEach(ev => c.addEventListener(ev, () => drawing = false));
+  return {
+    exportData() {
+      if (!isAnim) return c.toDataURL('image/png');
+      const t = document.createElement('canvas'); t.width = c.width; t.height = c.height;
+      const x = t.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,t.width,t.height);
+      x.drawImage(c,0,0);
+      return t.toDataURL('image/jpeg', 0.85);
+    },
+    loadFrame(data) {
+      history.length = 0;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.clearRect(0,0,c.width,c.height);
+      if (!data) return;
+      const img = new Image();
+      img.onload = () => { ctx.clearRect(0,0,c.width,c.height); ctx.drawImage(img,0,0,c.width,c.height); };
+      img.src = data;
+    }
+  };
+}
+
+let frameRegistry = [];
+function animImgHtml(frames, drawing, auto) {
+  if (frames && frames.length > 1) {
+    const id = frameRegistry.push(frames) - 1;
+    const cls = auto === false ? 'screen-img' : 'anim-img';
+    return `<img class="${cls}" data-reg="${id}" src="${frames[0]}" style="width:100%;border-radius:16px;border:3px solid #c7d2fe;background:#fff">`;
+  }
+  const src = (frames && frames[0]) || drawing;
+  return src ? `<img class="screen-img" src="${src}" style="width:100%;border-radius:16px;border:3px solid #c7d2fe">` : '';
+}
+function startAnimImgs() {
+  // Boucle en continu : après la dernière feuille, retour à la première, sans s'arrêter
+  document.querySelectorAll('.anim-img').forEach(img => {
+    const frames = frameRegistry[+img.dataset.reg]; if (!frames || frames.length < 2) return;
+    let i = 0;
+    screenTimers.push(setInterval(() => { i = (i + 1) % frames.length; img.src = frames[i]; }, FRAME_MS));
+  });
+}
+const DIRECTIONS = ['Normal','Menaçant','Gêné','En pleurant','Voix de bande-annonce','Robot','Chuchoté','Très énervé','Amoureux','Commentateur sportif'];
+function lineRow(l) {
+  l = l || {};
+  return `<div class="line-row">
+    <label>Personnage</label><input type="text" class="l-char" maxlength="30" value="${esc(l.character||'')}" placeholder="Ex. Le pingouin">
+    <label>Réplique</label><input type="text" class="l-text" maxlength="200" value="${esc(l.text||'')}" placeholder="Ex. Donne-moi toutes les baguettes !">
+    <label>Comment il doit le dire</label>
+    <select class="l-dir">${DIRECTIONS.map(d=>`<option ${d===l.direction?'selected':''}>${d}</option>`).join('')}</select>
+  </div>`;
+}
+function renderLines() {
+  const existing = (state.myStory && state.myStory.lines.length) ? state.myStory.lines : [{}];
+  shell('💬 Écris les dialogues', `
+    ${animImgHtml(state.myStory ? state.myStory.frames : null, state.myStory ? state.myStory.drawing : null)}
+    <p class="hint">Un ami va doubler ces répliques sans voir ton dessin. Sois cruel.</p>
+    <div id="rows">${existing.map(lineRow).join('')}</div>
+    <button class="btn btn-grey" id="add">➕ Ajouter une réplique (6 max)</button>
+    <button class="btn btn-green" id="send">Valider mes dialogues</button>
+    ${hostNext('➡️ Manche suivante : le doublage')}`);
+  startAnimImgs();
+  document.getElementById('add').onclick = () => {
+    const rows = document.getElementById('rows');
+    if (rows.children.length < 6) rows.insertAdjacentHTML('beforeend', lineRow());
+  };
+  document.getElementById('send').onclick = async () => {
+    const lines = [...document.querySelectorAll('.line-row')].map(r => ({
+      character: r.querySelector('.l-char').value, text: r.querySelector('.l-text').value,
+      direction: r.querySelector('.l-dir').value })).filter(l => l.text.trim());
+    try { state = (await api('submitLines', { lines })).state;
+      document.getElementById('send').textContent = '✅ Envoyé ! Tu peux encore modifier.';
+    } catch(e){ showError(e.message); }
+  };
+}
+
+function renderDubbing() {
+  const dub = state.dub;
+  const isAnim = state.mode === 'animation' && dub && dub.frameCount > 0;
+  const duration = isAnim ? (dub.durationSeconds || dub.frameCount * FRAME_MS / 1000) : 0;
+  shell('🎤 À toi de doubler !', `
+    <p class="hint">Tu doubles l’histoire de <b>${esc(dub ? dub.ownerName : '?')}</b>, sans voir son dessin. Bonne chance.</p>
+    ${isAnim ? `<div class="anim-duration">🎞️ Animation : ${dub.frameCount} feuille${dub.frameCount > 1 ? 's' : ''}, environ ${formatSeconds(duration)} seconde${duration > 1 ? 's' : ''}<br>
+      <span style="font-size:15px">Fais tenir tes voix dans ce temps, l’animation se répétera en boucle à la projection.</span></div>` : ''}
+    <div id="dubLines">${dub ? dub.lines.map(l => `
+      <div class="dub-line">
+        <span class="who">${esc(l.character)}</span> <span class="dir">${esc(l.direction)}</span>
+        <div class="txt">« ${esc(l.text)} »</div>
+        ${l.recorded ? '<div class="done">✅ Doublé</div>' : ''}
+        <button class="btn btn-orange rec" data-i="${l.index}">${l.recorded ? '🎙️ Réenregistrer ma voix' : '🎙️ Enregistrer ma voix'}</button>
+        <div class="rec-preview" data-i="${l.index}">${pendingRecordings[l.index] ? previewHtml(l.index) : ''}</div>
+        <label>Pas de micro ? Écris comment tu l’aurais dit</label>
+        <input type="text" class="fallback" data-i="${l.index}" maxlength="300" placeholder="Ex. avec une voix très grave…">
+        <button class="btn btn-grey sendText" data-i="${l.index}">Envoyer en texte</button>
+      </div>`).join('') : '<p>Aucune réplique à doubler.</p>'}</div>
+    <p class="hint">Le micro demande un site en HTTPS et ton autorisation. Si ça bloque, utilise le texte.</p>
+    ${hostNext('🎬 Projection finale !')}`);
+  app.querySelectorAll('.sendText').forEach(b => b.onclick = async () => {
+    const i = +b.dataset.i;
+    const txt = app.querySelector(`.fallback[data-i="${i}"]`).value.trim();
+    if (!txt) return showError('Écris quelque chose, ou enregistre ta voix.');
+    try { state = (await api('submitRecording', { index:i, fallbackText:txt })).state; render(true); }
+    catch(e){ showError(e.message); }
+  });
+  app.querySelectorAll('.rec').forEach(b => b.onclick = () => recordLine(b, +b.dataset.i));
+  bindPreviewButtons();
+}
+function previewHtml(index) {
+  return `<p class="hint" style="font-weight:bold">🎧 Réécoute-toi, puis envoie :</p>
+    <audio controls preload="auto" src="${pendingRecordings[index]}"></audio>
+    <div style="display:flex;gap:10px;margin-top:8px">
+      <button class="btn btn-green sendRec" data-i="${index}" style="flex:1">✅ Envoyer ma voix</button>
+      <button class="btn btn-grey redoRec" data-i="${index}" style="flex:1">↺ Refaire</button>
+    </div>`;
+}
+function bindPreviewButtons() {
+  app.querySelectorAll('.rec-preview audio').forEach(a => {
+    a.onplay = () => { window.ddVoicePlaying = true; };
+    a.onpause = a.onended = () => { window.ddVoicePlaying = false; };
+  });
+  app.querySelectorAll('.sendRec').forEach(b => b.onclick = async () => {
+    const i = +b.dataset.i, audio = pendingRecordings[i];
+    if (!audio) return;
+    b.disabled = true; b.textContent = '⏳ Envoi…';
+    try {
+      state = (await api('submitRecording', { index:i, audio })).state;
+      delete pendingRecordings[i];
+      showError(''); render(true);
+    } catch(e) {
+      // On garde l'enregistrement : le joueur peut réessayer sans tout refaire
+      b.disabled = false; b.textContent = '✅ Réessayer l’envoi';
+      showError('Envoi raté : ' + e.message + ' Ton enregistrement est gardé, réessaie.');
+    }
+  });
+  app.querySelectorAll('.redoRec').forEach(b => b.onclick = () => {
+    const i = +b.dataset.i;
+    delete pendingRecordings[i];
+    const zone = app.querySelector(`.rec-preview[data-i="${i}"]`);
+    if (zone) zone.innerHTML = '';
+    const recBtn = app.querySelector(`.rec[data-i="${i}"]`);
+    if (recBtn) recordLine(recBtn, i);
+  });
+}
+
+/* Format d'enregistrement : on préfère mp4/aac (lu partout, iPhone compris),
+   sinon webm/opus. Dans tous les cas, on convertit ensuite en WAV mono 16 kHz,
+   lu par tous les téléphones, pour éviter les voix illisibles d'un appareil à l'autre. */
+function pickMimeType() {
+  const candidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm',
+    'audio/ogg;codecs=opus', 'audio/ogg', 'audio/wav'];
+  if (window.MediaRecorder && MediaRecorder.isTypeSupported) {
+    for (const c of candidates) { try { if (MediaRecorder.isTypeSupported(c)) return c; } catch(e){} }
+  }
+  return '';
+}
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('lecture du fichier audio impossible'));
+    r.readAsDataURL(blob);
+  });
+}
+async function toWavDataUrl(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('WebAudio absent');
+  const ctx = new AC();
+  try {
+    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const rate = 16000, frames = Math.max(1, Math.ceil(buf.duration * rate));
+    const off = new OfflineAudioContext(1, frames, rate);
+    const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+    const rendered = await off.startRendering();
+    const data = rendered.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]));
+    const gain = peak > 0.89 ? 0.89 / peak : 1;
+    const wav = new ArrayBuffer(44 + data.length * 2), v = new DataView(wav);
+    const wstr = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    wstr(0, 'RIFF'); v.setUint32(4, 36 + data.length * 2, true); wstr(8, 'WAVEfmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); wstr(36, 'data');
+    v.setUint32(40, data.length * 2, true);
+    for (let i = 0; i < data.length; i++) {
+      const x = Math.max(-1, Math.min(1, data[i] * gain));
+      v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7FFF, true);
+    }
+    return await blobToDataUrl(new Blob([wav], { type: 'audio/wav' }));
+  } finally { try { ctx.close(); } catch(e){} }
+}
+
+async function recordLine(btn, index) {
+  if (activeRecording) { showError('Un enregistrement est déjà en cours, arrête-le d’abord.'); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showError('Micro bloqué ici : ouvre le jeu en HTTPS et autorise le micro, ou utilise le texte en dessous.'); return;
+  }
+  if (!window.MediaRecorder) {
+    showError('Enregistrement audio non pris en charge par ce navigateur. Utilise le texte en dessous.'); return;
+  }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+  catch(e) {
+    if (e && e.name === 'NotAllowedError') showError('Micro refusé : autorise le micro pour ce site dans les réglages du navigateur, puis réessaie.');
+    else if (e && e.name === 'NotFoundError') showError('Aucun micro détecté par le navigateur. Vérifie ton micro, ou utilise le texte en dessous.');
+    else if (e && e.name === 'NotReadableError') showError('Micro déjà utilisé par une autre appli. Ferme-la puis réessaie.');
+    else showError('Micro indisponible (' + (e && e.name ? e.name : 'erreur') + '). Utilise le texte en dessous.');
+    return;
+  }
+  const mime = pickMimeType();
+  let rec;
+  try { rec = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 96000 }) : new MediaRecorder(stream); }
+  catch(e) { try { rec = new MediaRecorder(stream); } catch(e2) {
+    stream.getTracks().forEach(t => t.stop());
+    showError('Enregistrement impossible sur ce navigateur. Utilise le texte en dessous.'); return; } }
+  const chunks = [], startedAt = Date.now();
+  activeRecording = true;
+  window.ddRecording = true; // coupe la musique de fond pendant l'enregistrement
+  showError('');
+  const originalLabel = btn.innerHTML;
+  const restoreBtn = () => { btn.innerHTML = originalLabel; btn.onclick = () => recordLine(btn, index); };
+  let elapsedTimer = null, maxTimer = null;
+  const tickLabel = () => {
+    if (state && state.mode === 'animation') {
+      const sec = Math.floor((Date.now() - startedAt) / 1000);
+      btn.innerHTML = '<span class="rec-dot">●</span> Ça enregistre… ' + sec + ' s, appuie pour arrêter';
+    } else {
+      btn.innerHTML = '<span class="rec-dot">●</span> Ça enregistre… appuie pour arrêter';
+    }
+  };
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onerror = () => {
+    clearInterval(elapsedTimer); clearTimeout(maxTimer);
+    activeRecording = false; window.ddRecording = false;
+    stream.getTracks().forEach(t => t.stop());
+    restoreBtn();
+    showError('L’enregistrement a planté, réessaie.');
+  };
+  rec.onstop = async () => {
+    clearInterval(elapsedTimer); clearTimeout(maxTimer);
+    activeRecording = false; window.ddRecording = false;
+    stream.getTracks().forEach(t => t.stop());
+    const duration = (Date.now() - startedAt) / 1000;
+    const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/mp4' });
+    if (!blob.size || duration < 0.4) {
+      restoreBtn();
+      showError('Enregistrement trop court ou vide, réessaie en parlant un peu plus longtemps.');
+      return;
+    }
+    btn.disabled = true; btn.textContent = '⏳ Préparation de ta voix…';
+    try {
+      let dataUrl;
+      try { dataUrl = await toWavDataUrl(blob); }
+      catch(e) { dataUrl = await blobToDataUrl(blob); } // secours : format d'origine
+      if (dataUrl.length > 6 * 1024 * 1024) dataUrl = await blobToDataUrl(blob);
+      pendingRecordings[index] = dataUrl;
+      btn.disabled = false; restoreBtn();
+      const zone = app.querySelector(`.rec-preview[data-i="${index}"]`);
+      if (zone) { zone.innerHTML = previewHtml(index); bindPreviewButtons(); }
+    } catch(e) {
+      btn.disabled = false; restoreBtn();
+      showError('Préparation de la voix ratée, réessaie.');
+    }
+  };
+  btn.onclick = () => { if (rec.state === 'recording') rec.stop(); };
+  tickLabel();
+  elapsedTimer = setInterval(tickLabel, 500);
+  try { rec.start(250); }
+  catch(e) { clearInterval(elapsedTimer); activeRecording = false; window.ddRecording = false;
+    stream.getTracks().forEach(t => t.stop()); restoreBtn();
+    showError('Enregistrement impossible, réessaie.'); return; }
+  maxTimer = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, 120000);
+}
+
+function stopScreeningPlayers() {
+  screeningPlayers.forEach(pl => {
+    clearInterval(pl.timer); pl.timer = null; pl.playing = false;
+    pl.audios.forEach(a => { try { a.pause(); } catch(e){} });
+  });
+  window.ddVoicePlaying = false;
+  screeningPlayers = [];
+}
+
+function renderScreening() {
+  app.innerHTML = `<div class="card"><h2 style="text-align:center">🎬 Projection finale</h2>
+      <p class="hint" style="text-align:center">Appuie sur Play : l’animation et les voix partent en même temps.</p></div>` +
+    (state.screening || []).map((s, si) => `<div class="card screen screen-card" data-story="${si}">
+      <h2>L’histoire de ${esc(s.ownerName)}</h2>
+      <p class="hint">« ${esc(s.premise)} »</p>
+      ${state.mode === 'animation' && s.frames && s.frames.length
+        ? `<p class="hint">🎞️ ${s.frames.length} feuille${s.frames.length > 1 ? 's' : ''}, environ ${formatSeconds(s.frames.length * FRAME_MS / 1000)} secondes, en boucle</p>` : ''}
+      ${(s.frames && s.frames.length) || s.drawing ? animImgHtml(s.frames, s.drawing, false) : '<p class="hint">(pas de dessin)</p>'}
+      <div class="screen-controls">
+        <button class="btn btn-green screen-play">▶️ Play</button>
+        <button class="btn btn-grey btn-replay screen-replay">↺ Rejouer</button>
+      </div>
+      ${s.lines.map(l => `<div class="dub-line">
+        <span class="who">${esc(l.character)}</span> <span class="dir">${esc(l.direction)}</span>
+        <div class="txt">« ${esc(l.text)} »</div>
+        ${l.dubbedBy ? `<div class="hint">Doublé par ${esc(l.dubbedBy)}</div>` : ''}
+        ${l.audio ? `<audio class="voice-audio" preload="auto" src="${l.audio}"></audio>` : ''}
+        ${l.fallbackText ? `<div>🎭 ${esc(l.fallbackText)}</div>` : ''}
+      </div>`).join('')}
+    </div>`).join('') +
+    `<div class="card">${state.isHost
+      ? '<button class="btn btn-green" id="again">🔁 Rejouer (retour au salon)</button>'
+      : '<p class="hint" style="text-align:center">L’hôte peut relancer une partie.</p>'}</div>`;
+  initScreeningPlayers();
+  const again = document.getElementById('again');
+  if (again) again.onclick = async () => {
+    stopScreeningPlayers();
+    try { state = (await api('resetRoom')).state; render(true); } catch(e){ showError(e.message); }
+  };
+}
+
+/* Projection : Play lance l'animation en boucle ET les voix en même temps, dans l'ordre.
+   Pause fige les deux, Rejouer repart du début, animation et voix synchronisées. */
+function initScreeningPlayers() {
+  screeningPlayers = [];
+  document.querySelectorAll('.screen-card').forEach(card => {
+    const story = (state.screening || [])[+card.dataset.story] || {};
+    const pl = {
+      card,
+      img: card.querySelector('.screen-img'),
+      frames: (story.frames && story.frames.length > 1) ? story.frames : null,
+      audios: [...card.querySelectorAll('.voice-audio')],
+      lineEls: [...card.querySelectorAll('.dub-line')],
+      playBtn: card.querySelector('.screen-play'),
+      timer: null, frameIdx: 0, voiceIdx: 0,
+      playing: false, started: false, voicesDone: false
+    };
+    screeningPlayers.push(pl);
+    pl.playBtn.onclick = () => pl.playing ? pauseStory(pl) : playStory(pl, false);
+    card.querySelector('.screen-replay').onclick = () => playStory(pl, true);
+  });
+}
+function updatePlayBtn(pl) {
+  pl.playBtn.textContent = pl.playing ? '⏸️ Pause' : (pl.started && !pl.voicesDone ? '▶️ Reprendre' : '▶️ Play');
+}
+function highlightVoice(pl) {
+  // Surligne la réplique dont la voix est en train de jouer
+  let audioSeen = -1;
+  pl.lineEls.forEach(el => {
+    const hasAudio = !!el.querySelector('.voice-audio');
+    if (hasAudio) audioSeen++;
+    el.classList.toggle('playing', pl.playing && hasAudio && audioSeen === pl.voiceIdx && !pl.voicesDone);
+  });
+}
+function startAnimLoop(pl) {
+  clearInterval(pl.timer); pl.timer = null;
+  if (!pl.frames || !pl.img) return;
+  pl.img.src = pl.frames[pl.frameIdx % pl.frames.length];
+  // Boucle en continu pendant la lecture, même après la fin des voix
+  pl.timer = setInterval(() => {
+    pl.frameIdx = (pl.frameIdx + 1) % pl.frames.length;
+    pl.img.src = pl.frames[pl.frameIdx];
+  }, FRAME_MS);
+}
+function playNextVoice(pl) {
+  if (!pl.playing) return;
+  if (pl.voiceIdx >= pl.audios.length) {
+    pl.voicesDone = true; window.ddVoicePlaying = false; highlightVoice(pl); updatePlayBtn(pl);
+    return; // l'animation continue de se répéter, Pause/Rejouer restent possibles
+  }
+  const audio = pl.audios[pl.voiceIdx];
+  highlightVoice(pl);
+  let advanced = false;
+  const next = () => { if (advanced) return; advanced = true; pl.voiceIdx++; playNextVoice(pl); };
+  audio.onended = next;
+  audio.onerror = () => { showError('Une voix n’a pas pu être lue sur cet appareil, on passe à la suivante.'); next(); };
+  window.ddVoicePlaying = true; // la musique de fond se tait pendant les voix
+  const pr = audio.play();
+  if (pr && pr.catch) pr.catch(err => {
+    if (err && err.name === 'NotSupportedError') {
+      showError('Une voix n’a pas pu être lue sur cet appareil, on passe à la suivante.'); next();
+    } else if (pl.playing) {
+      // Lecture bloquée : on met en pause proprement pour pouvoir réappuyer sur Play
+      window.ddVoicePlaying = false;
+      pauseStory(pl);
+      showError('Lecture de la voix bloquée par le navigateur, réappuie sur Play.');
+    }
+  });
+}
+function playStory(pl, restart) {
+  // Une seule histoire à la fois : on met les autres en pause
+  screeningPlayers.forEach(other => { if (other !== pl && other.playing) pauseStory(other); });
+  if (restart || !pl.started || pl.voicesDone) {
+    pl.audios.forEach(a => { try { a.pause(); a.currentTime = 0; } catch(e){} });
+    pl.frameIdx = 0; pl.voiceIdx = 0; pl.voicesDone = false; pl.started = true;
+    if (pl.frames && pl.img) pl.img.src = pl.frames[0];
+  }
+  pl.playing = true;
+  startAnimLoop(pl);      // l'animation démarre…
+  playNextVoice(pl);      // …et la voix en même temps
+  updatePlayBtn(pl);
+}
+function pauseStory(pl) {
+  pl.playing = false;
+  window.ddVoicePlaying = false;
+  clearInterval(pl.timer); pl.timer = null;
+  const audio = pl.audios[pl.voiceIdx];
+  if (audio && !pl.voicesDone) { try { audio.pause(); } catch(e){} }
+  highlightVoice(pl);
+  updatePlayBtn(pl);
+}
+
+/* ---------- Démarrage ---------- */
+(async () => {
+  if (me) {
+    try { state = (await api('getState')).state; startPolling(); render(true); return; }
+    catch(e) { me = null; localStorage.removeItem('dd-me'); }
+  }
+  renderHome();
+})();
+</script>
+<button id="soundBtn" style="position:fixed;right:14px;bottom:14px;z-index:99;border:none;border-radius:999px;padding:12px 16px;font-weight:800;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer">🔊 Son</button>
+<div id="soundMenu" style="display:none;position:fixed;right:14px;bottom:70px;z-index:99;background:#fff;border-radius:18px;padding:16px;width:250px;box-shadow:0 8px 30px rgba(0,0,0,.3);font-family:inherit">
+  <b>🎵 Musique</b>
+  <div style="display:flex;align-items:center;gap:8px;margin:8px 0 14px">
+    <button id="musicMute" style="border:none;border-radius:10px;padding:8px 10px;cursor:pointer">🔊</button>
+    <input id="musicVol" type="range" min="0" max="100" value="70" style="flex:1">
+  </div>
+  <b>⏰ Effets</b>
+  <div style="display:flex;align-items:center;gap:8px;margin:8px 0 4px">
+    <button id="fxMute" style="border:none;border-radius:10px;padding:8px 10px;cursor:pointer">🔊</button>
+    <input id="fxVol" type="range" min="0" max="100" value="80" style="flex:1">
+  </div>
+</div>
+<script>
+(function(){
+  let ctx=null, step=0, rangFor=null, tickFor=null;
+  let musicOn=true, fxOn=true, musicVol=0.7, fxVol=0.8;
+  try{ const saved=JSON.parse(localStorage.getItem('dd-sound')||'{}');
+    if(saved.musicOn!==undefined) musicOn=saved.musicOn;
+    if(saved.fxOn!==undefined) fxOn=saved.fxOn;
+    if(saved.musicVol!==undefined) musicVol=saved.musicVol;
+    if(saved.fxVol!==undefined) fxVol=saved.fxVol;
+  }catch(e){}
+  const tracks={
+    home:{notes:[523.25,587.33,659.25,783.99,659.25,587.33,523.25,440],tempo:420,type:'triangle'},
+    lobby:{notes:[440,523.25,587.33,523.25,659.25,587.33,523.25,392],tempo:380,type:'triangle'},
+    premise:{notes:[392,440,493.88,587.33,493.88,440,392,329.63],tempo:460,type:'sine'},
+    drawing:{notes:[659.25,783.99,880,783.99,659.25,587.33,659.25,783.99],tempo:340,type:'triangle'},
+    lines:{notes:[587.33,659.25,783.99,659.25,587.33,523.25,587.33,440],tempo:400,type:'sine'},
+    dubbing:{notes:[329.63,392,440,392,493.88,440,392,329.63],tempo:500,type:'sine'},
+    screening:{notes:[783.99,880,1046.5,880,783.99,659.25,783.99,587.33],tempo:360,type:'triangle'}
+  };
+  function phase(){ try{ return (typeof state!=='undefined' && state && state.phase) ? state.phase : 'home'; }catch(e){ return 'home'; } }
+  function ensure(){ if(!ctx) ctx=new (window.AudioContext||window.webkitAudioContext)(); if(ctx.state==='suspended') ctx.resume(); }
+  function tone(freq,dur,type,vol,when){
+    const o=ctx.createOscillator(), g=ctx.createGain();
+    o.type=type; o.frequency.value=freq;
+    g.gain.setValueAtTime(Math.max(vol,0.0001),when); g.gain.exponentialRampToValueAtTime(0.001,when+dur);
+    o.connect(g).connect(ctx.destination); o.start(when); o.stop(when+dur);
+  }
+  function save(){ localStorage.setItem('dd-sound',JSON.stringify({musicOn,fxOn,musicVol,fxVol})); }
+  function refresh(){
+    document.getElementById('musicMute').textContent = musicOn ? '🔊' : '🔇';
+    document.getElementById('fxMute').textContent = fxOn ? '🔊' : '🔇';
+    document.getElementById('musicVol').value = Math.round(musicVol*100);
+    document.getElementById('fxVol').value = Math.round(fxVol*100);
+  }
+  document.getElementById('soundBtn').onclick=function(){
+    ensure();
+    const m=document.getElementById('soundMenu');
+    m.style.display = m.style.display==='none' ? 'block' : 'none';
+    refresh();
+  };
+  document.getElementById('musicMute').onclick=function(){ ensure(); musicOn=!musicOn; save(); refresh(); };
+  document.getElementById('fxMute').onclick=function(){ ensure(); fxOn=!fxOn; save(); refresh(); };
+  document.getElementById('musicVol').oninput=function(){ musicVol=this.value/100; if(musicVol>0) musicOn=true; save(); refresh(); };
+  document.getElementById('fxVol').oninput=function(){ fxVol=this.value/100; if(fxVol>0) fxOn=true; save(); refresh(); };
+  document.addEventListener('pointerdown',function(){ ensure(); });
+document.addEventListener('touchend',function(){ ensure(); });
+  let lastTrack=null, musicTimer=null;
+  function schedule(){
+    const name=phase(), track=tracks[name]||tracks.home;
+    if(name!==lastTrack){ lastTrack=name; step=0; }
+    if(ctx && musicOn && musicVol>0 && !window.ddRecording && !window.ddVoicePlaying){
+      tone(track.notes[step%track.notes.length],0.35,track.type,0.22*musicVol,ctx.currentTime);
+      if(step%2===0) tone(track.notes[step%track.notes.length]/2,0.5,'sine',0.14*musicVol,ctx.currentTime);
+      step++;
+    }
+    clearTimeout(musicTimer); musicTimer=setTimeout(schedule,track.tempo);
+  }
+  schedule();
+  window.ringClock=function(){
+    if(!fxOn||fxVol<=0||window.ddRecording) return; ensure();
+    for(let i=0;i<14;i++) tone(i%2?2093:2637,0.09,'square',0.18*fxVol,ctx.currentTime+i*0.09);
+  };
+  function tick(){
+    if(!fxOn||fxVol<=0||window.ddRecording) return; ensure();
+    tone(1568,0.05,'square',0.14*fxVol,ctx.currentTime);
+  }
+  setInterval(function(){
+    try{
+      if(typeof state!=='undefined' && state && state.phaseEndsAt){
+        const left=(state.phaseEndsAt-Date.now())/1000, sec=Math.ceil(left);
+        if(left<=15 && left>10 && tickFor!==state.phaseEndsAt+':'+sec){ tickFor=state.phaseEndsAt+':'+sec; tick(); }
+        if(left<=10 && left>0 && rangFor!==state.phaseEndsAt){ rangFor=state.phaseEndsAt; window.ringClock(); }
+      }
+    }catch(e){}
+  },400);
+  refresh();
+})();
+</script>
+<script>
+(function(){
+  let shown=false;
+  function hearts(){
+    for(let i=0;i<40;i++){
+      const h=document.createElement('div');
+      h.textContent=['❤️','💖','💗','💓','🩷'][i%5];
+      h.style.cssText='position:fixed;z-index:999;pointer-events:none;font-size:'+(18+Math.random()*26)+'px;left:'+(Math.random()*100)+'vw;bottom:-40px;transition:transform 3s ease-out,opacity 3s;';
+      document.body.appendChild(h);
+      requestAnimationFrame(()=>{ h.style.transform='translateY(-110vh) rotate('+(Math.random()*80-40)+'deg)'; h.style.opacity='0'; });
+      setTimeout(()=>h.remove(),3100);
+    }
+  }
+  document.addEventListener('input',function(e){
+    if(e.target && e.target.id==='name'){
+      const v=e.target.value.trim().toLowerCase();
+      if(v==='jo' && !shown){ shown=true; hearts(); }
+      if(v!=='jo') shown=false;
+    }
+  });
+  window.joHearts=hearts;
+})();
+</script>
+</body>
+</html>

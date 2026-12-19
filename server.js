@@ -1,0 +1,246 @@
+// Dessine & Double ! — serveur autonome, aucune dépendance externe.
+// État des salons en mémoire (perdu au redémarrage, normal pour un party game).
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const PUBLIC = path.join(__dirname, 'public');
+const rooms = new Map(); // code -> room
+const PHASES = ['lobby', 'premise', 'drawing', 'lines', 'dubbing', 'screening'];
+const MAX_BODY = 64 * 1024 * 1024; // animations jusqu'à 50 feuilles + audio en base64
+
+function code6() {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let c;
+  do { c = Array.from({length: 6}, () => letters[crypto.randomInt(letters.length)]).join(''); }
+  while (rooms.has(c));
+  return c;
+}
+function token() { return crypto.randomBytes(24).toString('hex'); }
+function hash(t) { return crypto.createHash('sha256').update(String(t)).digest('hex'); }
+function clean(s, max) { return String(s == null ? '' : s).trim().slice(0, max); }
+
+function isTesteur(name) { return String(name || '').trim().toLowerCase() === 'testeur'; }
+function cleanAvatar(a){ if(typeof a==='string' && a.startsWith('data:image/') && a.length<=80000) return a; return clean(a,4)||'🎨'; }
+function publicPlayer(p) { return { id: p.id, name: p.name, avatar: p.avatar, color: p.color, host: p.host }; }
+
+function roomState(room, me, opts) {
+  opts = opts || {};
+  const idx = room.players.findIndex(p => p.id === me.id);
+  const myStory = room.stories.find(s => s.ownerId === me.id) || null;
+  // Doublage croisé : chacun double l'histoire du joueur précédent
+  const dubOwner = room.players[(idx - 1 + room.players.length) % room.players.length];
+  const dubStory = room.stories.find(s => s.ownerId === (dubOwner && dubOwner.id)) || null;
+  const done = {};
+  for (const p of room.players) {
+    const s = room.stories.find(x => x.ownerId === p.id);
+    done[p.id] = !s ? false :
+      room.phase === 'premise' ? !!s.premise :
+      room.phase === 'drawing' ? !!(s.drawing || (s.frames && s.frames.length)) :
+      room.phase === 'lines' ? s.lines.length > 0 :
+      room.phase === 'dubbing' ? dubDone(room, p) : false;
+  }
+  return {
+    code: room.code, phase: room.phase, mode: room.mode || 'classique', roundSeconds: room.roundSeconds,
+    phaseEndsAt: room.phaseEndsAt, players: room.players.map(publicPlayer),
+    meId: me.id, isHost: me.host, done,
+    myStory: myStory ? { premise: myStory.premise, drawing: myStory.drawing, frames: myStory.frames || [], lines: myStory.lines } : null,
+    dub: (room.phase === 'dubbing' && dubStory) ? {
+      ownerName: dubOwner.name,
+      // Durée de l'animation à doubler, sans jamais envoyer les feuilles au doubleur
+      frameCount: room.mode === 'animation' ? (dubStory.frames || []).length : 0,
+      frameMs: room.mode === 'animation' ? 300 : 0,
+      durationMs: room.mode === 'animation' ? (dubStory.frames || []).length * 300 : 0,
+      durationSeconds: room.mode === 'animation' ? (dubStory.frames || []).length * 300 / 1000 : 0,
+      lines: dubStory.lines.map((l, i) => ({ index: i, character: l.character, text: l.text, direction: l.direction,
+        recorded: !!(dubStory.recordings[i] && dubStory.recordings[i].byId === me.id && (dubStory.recordings[i].audio || dubStory.recordings[i].fallbackText)) }))
+    } : null,
+    screeningVersion: room.phase === 'screening' ? (room.screeningVersion || null) : null,
+    screeningOmitted: !!(room.phase === 'screening' && opts.omitScreeningAudio),
+    screening: (room.phase === 'screening' && !opts.omitScreeningAudio) ? room.stories.map(s => {
+      const owner = room.players.find(p => p.id === s.ownerId);
+      return { ownerName: owner ? owner.name : '?', premise: s.premise, drawing: s.drawing, frames: s.frames || [],
+        lines: s.lines.map((l, i) => ({ character: l.character, text: l.text, direction: l.direction,
+          audio: (s.recordings[i] && s.recordings[i].audio) || null,
+          fallbackText: (s.recordings[i] && s.recordings[i].fallbackText) || null,
+          dubbedBy: s.recordings[i] ? s.recordings[i].byName : null })) };
+    }) : null
+  };
+}
+function dubDone(room, player) {
+  const idx = room.players.findIndex(p => p.id === player.id);
+  const owner = room.players[(idx - 1 + room.players.length) % room.players.length];
+  const s = room.stories.find(x => x.ownerId === (owner && owner.id));
+  if (!s || !s.lines.length) return true;
+  return s.lines.every((l, i) => s.recordings[i] && s.recordings[i].byId === player.id && (s.recordings[i].audio || s.recordings[i].fallbackText));
+}
+function setPhase(room, phase) {
+  room.phase = phase;
+  if (phase === 'screening') room.screeningVersion = token();
+  room.phaseEndsAt = (phase === 'lobby' || phase === 'screening') ? null : Date.now() + room.roundSeconds * 1000;
+}
+
+function auth(body) {
+  const room = rooms.get(clean(body.code, 6).toUpperCase());
+  if (!room) return { error: 'Salon introuvable. Vérifie le code.' };
+  const me = room.players.find(p => p.id === body.playerId);
+  if (!me || me.tokenHash !== hash(body.token || '')) return { error: 'Joueur non reconnu.' };
+  return { room, me };
+}
+
+const api = {
+  createRoom(body) {
+    const name = clean(body.name, 20) || 'Joueur';
+    const room = { code: code6(), phase: 'lobby', mode: body.mode === 'animation' ? 'animation' : 'classique', roundSeconds: 120, phaseEndsAt: null, players: [], stories: [] };
+    const me = { id: crypto.randomUUID(), name, avatar: cleanAvatar(body.avatar),
+      color: clean(body.color, 9) || '#7c3aed', host: true, tokenHash: '' };
+    const t = token(); me.tokenHash = hash(t);
+    room.players.push(me); rooms.set(room.code, room);
+    return { code: room.code, playerId: me.id, token: t, state: roomState(room, me) };
+  },
+  joinRoom(body) {
+    const room = rooms.get(clean(body.code, 6).toUpperCase());
+    if (!room) return { error: 'Salon introuvable. Vérifie le code.' };
+    if (room.phase !== 'lobby') return { error: 'La partie a déjà commencé.' };
+    if (room.players.length >= 12) return { error: 'Salon plein (12 joueurs max).' };
+    const me = { id: crypto.randomUUID(), name: clean(body.name, 20) || 'Joueur',
+      avatar: cleanAvatar(body.avatar), color: clean(body.color, 9) || '#2563eb', host: false, tokenHash: '' };
+    const t = token(); me.tokenHash = hash(t);
+    room.players.push(me);
+    return { code: room.code, playerId: me.id, token: t, state: roomState(room, me) };
+  },
+  getState(body) {
+    const a = auth(body); if (a.error) return a;
+    // À la projection, ne pas renvoyer toutes les voix en base64 à chaque synchro (1,5 s) :
+    // le client qui a déjà cette version garde ses audios, ça évite les saccades de lecture.
+    const omit = a.room.phase === 'screening' && a.room.screeningVersion &&
+      body.screeningVersion === a.room.screeningVersion;
+    return { state: roomState(a.room, a.me, { omitScreeningAudio: omit }) };
+  },
+  leaveRoom(body) {
+    const a = auth(body); if (a.error) return a;
+    a.room.players = a.room.players.filter(p => p.id !== a.me.id);
+    if (!a.room.players.length) rooms.delete(a.room.code);
+    else if (a.me.host) a.room.players[0].host = true;
+    return { ok: true };
+  },
+  setRoundSeconds(body) {
+    const a = auth(body); if (a.error) return a;
+    if (!a.me.host) return { error: 'Seul l’hôte peut régler le temps.' };
+    a.room.roundSeconds = Math.min(600, Math.max(30, parseInt(body.seconds, 10) || 120));
+    return { state: roomState(a.room, a.me) };
+  },
+  startGame(body) {
+    const a = auth(body); if (a.error) return a;
+    if (!a.me.host) return { error: 'Seul l’hôte peut lancer la partie.' };
+    if (a.room.players.length < 2 && !isTesteur(a.me.name)) return { error: 'En attente d’autres joueurs, minimum 2 pour lancer la partie.' };
+    a.room.stories = a.room.players.map(p => ({ ownerId: p.id, premise: '', drawing: null, frames: [], lines: [], recordings: {} }));
+    setPhase(a.room, 'premise');
+    return { state: roomState(a.room, a.me) };
+  },
+  advancePhase(body) {
+    const a = auth(body); if (a.error) return a;
+    const expired = a.room.phaseEndsAt && Date.now() > a.room.phaseEndsAt;
+    if (!a.me.host && !expired) return { error: 'Seul l’hôte peut passer à la suite (ou attends la fin du temps).' };
+    const i = PHASES.indexOf(a.room.phase);
+    if (i >= 0 && i < PHASES.length - 1) setPhase(a.room, PHASES[i + 1]);
+    return { state: roomState(a.room, a.me) };
+  },
+  resetRoom(body) {
+    const a = auth(body); if (a.error) return a;
+    if (!a.me.host) return { error: 'Seul l’hôte peut relancer.' };
+    a.room.stories = []; setPhase(a.room, 'lobby');
+    return { state: roomState(a.room, a.me) };
+  },
+  submitPremise(body) {
+    const a = auth(body); if (a.error) return a;
+    const s = a.room.stories.find(x => x.ownerId === a.me.id); if (!s) return { error: 'Pas d’histoire.' };
+    s.premise = clean(body.premise, 300);
+    return { state: roomState(a.room, a.me) };
+  },
+  submitDrawing(body) {
+    const a = auth(body); if (a.error) return a;
+    const s = a.room.stories.find(x => x.ownerId === a.me.id); if (!s) return { error: 'Pas d’histoire.' };
+    const validImg = d => typeof d === 'string' &&
+      (d.startsWith('data:image/png;base64,') || d.startsWith('data:image/jpeg;base64,')) &&
+      d.length <= 2 * 1024 * 1024;
+    if (Array.isArray(body.frames) && body.frames.length) {
+      if (body.frames.length > 50) return { error: '50 feuilles maximum.' };
+      if (!body.frames.every(validImg)) return { error: 'Animation invalide ou trop lourde.' };
+      s.frames = body.frames;
+      s.drawing = body.frames[0];
+      return { state: roomState(a.room, a.me) };
+    }
+    const d = String(body.drawing || '');
+    if (!validImg(d)) return { error: 'Dessin invalide ou trop lourd.' };
+    s.drawing = d;
+    s.frames = [d];
+    return { state: roomState(a.room, a.me) };
+  },
+  submitLines(body) {
+    const a = auth(body); if (a.error) return a;
+    const s = a.room.stories.find(x => x.ownerId === a.me.id); if (!s) return { error: 'Pas d’histoire.' };
+    const lines = Array.isArray(body.lines) ? body.lines.slice(0, 6) : [];
+    s.lines = lines.map(l => ({ character: clean(l.character, 30) || 'Personnage',
+      text: clean(l.text, 200), direction: clean(l.direction, 40) || 'Normal' })).filter(l => l.text);
+    if (!s.lines.length) return { error: 'Écris au moins une réplique.' };
+    return { state: roomState(a.room, a.me) };
+  },
+  submitRecording(body) {
+    const a = auth(body); if (a.error) return a;
+    const idx = a.room.players.findIndex(p => p.id === a.me.id);
+    const owner = a.room.players[(idx - 1 + a.room.players.length) % a.room.players.length];
+    const s = a.room.stories.find(x => x.ownerId === (owner && owner.id));
+    if (!s) return { error: 'Pas d’histoire à doubler.' };
+    const i = parseInt(body.index, 10);
+    if (!(i >= 0 && i < s.lines.length)) return { error: 'Réplique introuvable.' };
+    const audio = body.audio ? String(body.audio) : null;
+    const fallbackText = clean(body.fallbackText, 300) || null;
+    if (!audio && !fallbackText) return { error: 'Enregistre ta voix ou écris un texte.' };
+    // Formats acceptés : ceux que les téléphones savent enregistrer et relire.
+    // Le client convertit en WAV ; mp4/webm/ogg restent acceptés en secours.
+    const audioOk = audio && audio.length >= 100 && audio.length <= 6 * 1024 * 1024 &&
+      /^data:audio\/(mp4|mpeg|webm|ogg|wav|x-wav|aac|m4a|x-m4a)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+={0,2}$/.test(audio);
+    if (audio && !audioOk) return { error: 'Audio invalide, vide ou trop lourd. Réenregistre ta voix.' };
+    // Fusion sans perte : envoyer un texte n'efface pas la voix déjà envoyée, et inversement.
+    const prev = s.recordings[i] && s.recordings[i].byId === a.me.id ? s.recordings[i] : null;
+    s.recordings[i] = { byId: a.me.id, byName: a.me.name,
+      audio: audio || (prev ? prev.audio : null),
+      fallbackText: fallbackText || (prev ? prev.fallbackText : null) };
+    if (a.room.phase === 'screening') a.room.screeningVersion = token();
+    return { state: roomState(a.room, a.me) };
+  }
+};
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript',
+  '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
+    const action = url.pathname.slice(5);
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > MAX_BODY) req.destroy(); else chunks.push(c); });
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch (e) { /* corps vide */ }
+      const fn = api[action];
+      const out = fn ? fn(body) : { error: 'Action inconnue.' };
+      res.writeHead(out.error ? 400 : 200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(out));
+    });
+    return;
+  }
+  // Fichiers statiques
+  let file = url.pathname === '/' ? '/index.html' : url.pathname;
+  const full = path.normalize(path.join(PUBLIC, file));
+  if (!full.startsWith(PUBLIC) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Introuvable'); return;
+  }
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream' });
+  fs.createReadStream(full).pipe(res);
+});
+
+server.listen(PORT, () => console.log('Dessine & Double ! sur le port ' + PORT));

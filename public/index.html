@@ -62,7 +62,7 @@
   .btn-grey { background:linear-gradient(180deg,#f8fafc,#dbe4f0); color:#475569; font-size:16px; padding:13px;
     box-shadow:0 5px 0 #aebbd0,0 10px 18px rgba(30,27,75,.14); }
   .btn:disabled { opacity:.45; cursor:not-allowed; }
-  .modes { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:8px; }
+  .modes { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:8px; }
   .modes button { min-height:126px; padding:17px 10px; border:3px solid #ddd6fe; border-radius:23px;
     background:linear-gradient(160deg,#faf5ff,#eff6ff); color:#4c1d95; font:inherit; cursor:pointer;
     box-shadow:0 5px 0 #ddd6fe; transition:transform .12s,box-shadow .12s,background .12s; }
@@ -156,9 +156,26 @@
     border-radius:14px !important; background:#fff; font:inherit !important; }
   #micListBtn { padding:12px !important; border-radius:999px !important; background:linear-gradient(180deg,#c084fc,#7c3aed) !important;
     color:#fff; box-shadow:0 4px 0 rgba(76,29,149,.55); }
+  .imit-word { margin:14px 0; padding:20px 14px; border:3px dashed #f472b6; border-radius:22px;
+    background:#fff1f7; color:#831843; text-align:center; font-size:clamp(26px,7vw,38px); font-weight:900; line-height:1.2; }
+  .imit-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; margin:14px 0; }
+  .imit-card { padding:14px; border:3px solid #ede9fe; border-radius:22px; background:#faf9ff; text-align:center; }
+  .imit-card.playing { outline:4px solid #ff5da8; background:#fff1f7; }
+  .imit-card .av { width:64px; height:64px; margin:0 auto 8px; border:3px solid #fff; border-radius:50%;
+    display:flex; align-items:center; justify-content:center; font-size:36px; box-shadow:0 0 0 3px #ddd6fe; }
+  .imit-card .imit-name { font-size:18px; font-weight:900; color:#4c1d95; overflow-wrap:anywhere; }
+  .imit-card .btn { margin-top:10px; padding:12px 8px; font-size:16px; }
+  .imit-card .imit-vote.sel { background:linear-gradient(180deg,#facc15,#f59e0b); color:#713f12; }
+  .rank-row { display:flex; align-items:center; gap:12px; padding:13px 14px; margin-bottom:10px;
+    border:3px solid #ede9fe; border-radius:20px; background:#faf9ff; font-size:19px; font-weight:900; }
+  .rank-row .av { width:52px; height:52px; border:3px solid #fff; border-radius:50%; display:flex;
+    align-items:center; justify-content:center; font-size:30px; box-shadow:0 0 0 3px #ddd6fe; }
+  .rank-points { margin-left:auto; color:#6d28d9; white-space:nowrap; }
+  .lobby-modes { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin:10px 0; }
+  .lobby-modes .tool.sel { border-color:#ff5da8; background:#fff1f7; }
   @media (max-width:430px) {
     .wrap { padding:16px 10px 92px; } .card { padding:18px 15px; border-radius:24px; }
-    .avatars { gap:8px; } .modes { gap:9px; } .modes button { min-height:118px; padding:14px 6px; }
+    .avatars { gap:8px; } .modes { gap:9px; } .modes button { min-height:118px; padding:14px 4px; } .mode-name { font-size:16px; } .mode-desc { font-size:11px; }
     .screen-controls { flex-direction:column; } .players li { font-size:16px; }
   }
   @media (prefers-reduced-motion:reduce) {
@@ -189,7 +206,8 @@ const FRAME_MS = 300; // durée d'une feuille à la projection
 let screeningPlayers = [];
 let lastScreeningSig = null;
 function screeningSig() { const c = state && state.screeningControl; return c ? [c.index, c.playing, c.startedAt, c.pausedElapsedMs].join('|') : ''; }
-let pendingRecordings = {}; // index -> dataURL en attente de réécoute/envoi
+let pendingRecordings = {}; // index -> dataURL en attente de réécoute/envoi, clé 'imit' en mode Imitation
+let lastImitPlayNonce = null, imitPlayingId = null;
 let activeRecording = false;
 let activeRecorderStop = null; // arrêt + envoi automatique de l'enregistrement en cours
 let draftProvider = null; // fonction qui renvoie le travail en cours de la manche
@@ -204,7 +222,7 @@ function queueDraftSync() {
 }
 async function syncDraft() {
   if (!me || !state || !draftProvider) return;
-  if (!['premise','drawing','lines','dubbing'].includes(state.phase)) return;
+  if (!['premise','drawing','lines','dubbing','imitRecord','imitWord'].includes(state.phase)) return;
   if (state.phaseEndsAt && Date.now() >= state.phaseEndsAt) return;
   let payload = null;
   try { payload = draftProvider(); } catch(e) { payload = null; }
@@ -232,6 +250,11 @@ async function api(action, body) {
 }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
+function modeHintText(mode) {
+  if (mode === 'animation') return 'Dessine une animation feuille par feuille, 50 feuilles maximum.';
+  if (mode === 'imitation') return 'Un mot tiré au hasard, tout le monde l’imite à la voix. 20 rounds, tous les 5 rounds un joueur écrit le mot, classement à la fin.';
+  return 'Un dessin par histoire, comme d’habitude.';
+}
 /* ---------- Accueil ---------- */
 function renderHome() {
   lastPhase = 'home';
@@ -249,8 +272,9 @@ function renderHome() {
     <div class="modes">
       <button data-mode="classique" class="${chosenMode==='classique'?'sel':''}"><span class="mode-icon">🎨</span><span class="mode-name">Classique</span><span class="mode-desc">Un dessin par histoire</span></button>
       <button data-mode="animation" class="${chosenMode==='animation'?'sel':''}"><span class="mode-icon">🎞️</span><span class="mode-name">Animation</span><span class="mode-desc">Jusqu’à 50 feuilles</span></button>
+      <button data-mode="imitation" class="${chosenMode==='imitation'?'sel':''}"><span class="mode-icon">🎤</span><span class="mode-name">Imitation</span><span class="mode-desc">20 rounds, imite le mot</span></button>
     </div>
-    <p class="hint" id="modeHint">${chosenMode==='animation' ? 'Dessine une animation feuille par feuille, 50 feuilles maximum.' : 'Un dessin par histoire, comme d’habitude.'}</p>
+    <p class="hint" id="modeHint">${modeHintText(chosenMode)}</p>
     <button class="btn btn-green" id="create">🎉 Créer un salon</button>
   </div>
   <div class="card">
@@ -280,9 +304,7 @@ function renderHome() {
   app.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
     chosenMode = b.dataset.mode;
     app.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('sel', x === b));
-    document.getElementById('modeHint').textContent = chosenMode === 'animation'
-      ? 'Dessine une animation feuille par feuille, 50 feuilles maximum.'
-      : 'Un dessin par histoire, comme d’habitude.';
+    document.getElementById('modeHint').textContent = modeHintText(chosenMode);
   });
   const name = () => document.getElementById('name').value.trim() || 'Joueur';
   document.getElementById('create').onclick = async () => {
@@ -310,9 +332,10 @@ function startPolling() {
     if (!me || pollInFlight) return;
     pollInFlight = true;
     try {
-      const d = await api('getState', { screeningVersion: state ? state.screeningVersion : null });
+      const d = await api('getState', { screeningVersion: state ? state.screeningVersion : null, imitVersion: state && state.imit ? state.imit.version : null });
       // À la projection, le serveur n'envoie les voix qu'une fois : on garde celles déjà reçues
       if (d.state.screeningOmitted && state && state.screening) d.state.screening = state.screening;
+      if (d.state.imit && d.state.imit.omitted && state && state.imit && state.imit.entries) d.state.imit.entries = state.imit.entries;
       pollFails = 0;
       state = d.state; render();
     }
@@ -335,7 +358,7 @@ function startTimerTicker() {
     // Juste avant la fin du temps : on valide tout seul le travail commencé,
     // pour ne pas rendre un dessin vide. Le brouillon déjà synchronisé couvre
     // aussi le cas où l'hôte passe à la suite sans prévenir.
-    if (state && state.phaseEndsAt && ['premise','drawing','lines','dubbing'].includes(state.phase)) {
+    if (state && state.phaseEndsAt && ['premise','drawing','lines','dubbing','imitWord','imitRecord'].includes(state.phase)) {
       const leftMs = state.phaseEndsAt - Date.now();
       if (leftMs <= 3000 && leftMs > 0 && autoValidatedFor !== state.phaseEndsAt) {
         autoValidatedFor = state.phaseEndsAt;
@@ -357,7 +380,8 @@ async function autoValidateCurrent() {
   let payload = null;
   try { payload = draftProvider(); } catch(e) { payload = null; }
   if (!payload) return;
-  const action = { premise:'submitPremise', drawing:'submitDrawing', lines:'submitLines' }[state.phase];
+  const action = { premise:'submitPremise', drawing:'submitDrawing', lines:'submitLines',
+    imitWord:'submitImitWord', imitRecord:'submitImitRecording' }[state.phase];
   if (action) {
     try { state = (await api(action, payload)).state; render(true); } catch(e) {}
   } else if (state.phase === 'dubbing' && Array.isArray(payload.recordings)) {
@@ -399,7 +423,7 @@ function bindNext() {
 /* ---------- Écrans ---------- */
 function render(force) {
   if (!state) return renderHome();
-  if (state.phaseEndsAt && Date.now() >= state.phaseEndsAt && ['premise','drawing','lines','dubbing'].includes(state.phase)) {
+  if (state.phaseEndsAt && Date.now() >= state.phaseEndsAt && ['premise','drawing','lines','dubbing','imitWord','imitRecord','imitListen'].includes(state.phase)) {
     lastPhase = 'expired-wait';
     app.innerHTML = `<div class="card"><h2>⏰ Temps écoulé</h2><p class="hint" style="text-align:center">Cette étape est terminée, on passe à la suivante…</p>${playersHtml(true)}</div>`;
     if (expiredRefreshFor !== state.phaseEndsAt) {
@@ -418,6 +442,12 @@ function render(force) {
     }
     return;
   }
+  if (!phaseChanged && !force && state.phase === 'imitListen') {
+    const t = document.getElementById('timerZone'); if (t) t.innerHTML = timerHtml();
+    const pz = document.getElementById('playersZone'); if (pz) pz.innerHTML = playersHtml(true);
+    syncImitListen();
+    return;
+  }
   if (!phaseChanged && !force && state.phase !== 'lobby') {
     // Ne pas écraser ce que le joueur est en train de taper/dessiner :
     // on met juste à jour le minuteur et les « fini ».
@@ -428,11 +458,15 @@ function render(force) {
   // Vrai changement d'écran seulement : on arrête les animations/voix de l'écran précédent
   screenTimers.forEach(t => clearInterval(t)); screenTimers = [];
   stopScreeningPlayers();
+  stopImitPlayers();
+  lastImitPlayNonce = null;
   frameRegistry = [];
   draftProvider = null;
   lastPhase = state.phase;
   ({ lobby:renderLobby, premise:renderPremise, drawing:renderDrawing,
-     lines:renderLines, dubbing:renderDubbing, screening:renderScreening }[state.phase] || renderHome)();
+     lines:renderLines, dubbing:renderDubbing, screening:renderScreening,
+     imitWord:renderImitWord, imitRecord:renderImitRecord,
+     imitListen:renderImitListen, imitFinal:renderImitFinal }[state.phase] || renderHome)();
 }
 
 function renderLobby() {
@@ -442,7 +476,12 @@ function renderLobby() {
     <h2 style="text-align:center">Code du salon</h2>
     <div class="code">${esc(state.code)}</div>
     <button class="btn btn-grey" id="copy">📋 Copier le code</button>
-    <div class="mode-badge">${state.mode === 'animation' ? '🎞️ Mode Animation' : '🎨 Mode Classique'}</div>
+    <div class="mode-badge">${state.mode === 'animation' ? '🎞️ Mode Animation' : state.mode === 'imitation' ? '🎤 Mode Imitation, 20 rounds' : '🎨 Mode Classique'}</div>
+    ${state.isHost ? `<div class="lobby-modes">
+      <button type="button" class="tool lobby-mode${state.mode==='classique'?' sel':''}" data-lobby-mode="classique">🎨 Classique</button>
+      <button type="button" class="tool lobby-mode${state.mode==='animation'?' sel':''}" data-lobby-mode="animation">🎞️ Animation</button>
+      <button type="button" class="tool lobby-mode${state.mode==='imitation'?' sel':''}" data-lobby-mode="imitation">🎤 Imitation</button>
+    </div>` : ''}
     <p class="hint" style="text-align:center">Donne ce code à tes amis (2 à 12 joueurs).</p>
     ${!canStart ? '<p class="hint" style="text-align:center;font-weight:bold;color:#b45309">En attente d’autres joueurs, minimum 2</p>' : ''}
     ${playersHtml(false)}
@@ -455,6 +494,10 @@ function renderLobby() {
     <button class="btn btn-grey" id="leave">Quitter le salon</button>
   </div>`;
   document.getElementById('copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(state.code);
+  app.querySelectorAll('[data-lobby-mode]').forEach(b => b.onclick = async () => {
+    try { state = (await api('setMode', { mode: b.dataset.lobbyMode })).state; render(true); }
+    catch(e){ showError(e.message); }
+  });
   document.getElementById('leave').onclick = async () => {
     try { await api('leaveRoom'); } catch(e){}
     me = null; localStorage.removeItem('dd-me'); clearInterval(pollTimer); renderHome();
@@ -516,6 +559,7 @@ function renderDrawing() {
       <span class="anim-count" id="frameCount">1/50</span>
       <button class="tool" id="nextFrame">▶</button>
       <button class="tool" id="addFrame">➕ Feuille</button>
+      <button class="tool" id="dupFrame">📄 Dupliquer</button>
       <button class="tool" id="delFrame">🗑️ Supprimer</button>
       <button class="tool" id="preview">▶️ Aperçu</button>
       <select id="animSpeed" style="width:auto;padding:9px">
@@ -593,6 +637,7 @@ function initAnimation(ctl) {
     if (animIdx > 0 && animFrames[animIdx - 1]) { onion.src = animFrames[animIdx - 1]; onion.style.display = 'block'; }
     else onion.style.display = 'none';
     document.getElementById('addFrame').disabled = animFrames.length >= 50;
+    document.getElementById('dupFrame').disabled = animFrames.length >= 50;
   }
   function stopPreview() {
     animPlaying = false; clearTimeout(animTimer);
@@ -606,6 +651,14 @@ function initAnimation(ctl) {
     stopPreview(); saveCurrentFrame(ctl);
     if (animFrames.length >= 50) return showError('50 feuilles maximum.');
     animFrames.splice(animIdx + 1, 0, null); animFrameInk.splice(animIdx + 1, 0, false); animIdx++; show();
+  };
+  document.getElementById('dupFrame').onclick = () => {
+    stopPreview(); saveCurrentFrame(ctl);
+    if (animFrames.length >= 50) return showError('50 feuilles maximum.');
+    // Copie de la feuille en cours, insérée juste après, on passe dessus pour la modifier
+    animFrames.splice(animIdx + 1, 0, animFrames[animIdx]);
+    animFrameInk.splice(animIdx + 1, 0, animFrameInk[animIdx]);
+    animIdx++; show(); queueDraftSync();
   };
   document.getElementById('delFrame').onclick = () => {
     stopPreview();
@@ -870,7 +923,8 @@ function bindPreviewButtons() {
     if (!audio) return;
     b.disabled = true; b.textContent = '⏳ Envoi…';
     try {
-      state = (await api('submitRecording', { index:i, audio })).state;
+      state = (await api(i === 'imit' ? 'submitImitRecording' : 'submitRecording',
+        i === 'imit' ? { audio } : { index:i, audio })).state;
       delete pendingRecordings[i];
       showError(''); render(true);
     } catch(e) {
@@ -1002,7 +1056,7 @@ async function recordLine(btn, index) {
   const restoreBtn = () => { btn.innerHTML = originalLabel; btn.onclick = () => recordLine(btn, index); };
   let elapsedTimer = null, maxTimer = null;
   const tickLabel = () => {
-    if (state && state.mode === 'animation') {
+    if (state && (state.mode === 'animation' || state.phase === 'imitRecord')) {
       const sec = Math.floor((Date.now() - startedAt) / 1000);
       btn.innerHTML = '<span class="rec-dot">●</span> Ça enregistre… ' + sec + ' s, appuie pour arrêter';
     } else {
@@ -1040,7 +1094,8 @@ async function recordLine(btn, index) {
       if (autoSend) {
         // Fin du temps pendant l'enregistrement : envoi automatique, pas de réécoute.
         try {
-          state = (await api('submitRecording', { index, audio: dataUrl })).state;
+          state = (await api(index === 'imit' ? 'submitImitRecording' : 'submitRecording',
+            index === 'imit' ? { audio: dataUrl } : { index, audio: dataUrl })).state;
           delete pendingRecordings[index];
           render(true);
         } catch(e) { syncDraft(); }
@@ -1389,6 +1444,182 @@ function pauseStory(pl) {
   updatePlayBtn(pl);
 }
 
+/* ---------- Mode Imitation : 20 rounds ---------- */
+function imitAvatarHtml(p) {
+  return `<span class="av" style="background:${esc(p.color || '#7c3aed')}22">${p.avatar && p.avatar.startsWith('data:') ? `<img src="${p.avatar}" alt="">` : esc(p.avatar || '🎤')}</span>`;
+}
+function renderImitWord() {
+  const imit = state.imit || {};
+  shell(`🎤 Round ${imit.round} sur ${imit.totalRounds}`, imit.isChooser ? `
+    <p class="hint" style="text-align:center">C’est toi qui as été tiré au sort. Écris le mot que tout le monde va imiter.</p>
+    <input type="text" id="imitWordInput" maxlength="80" placeholder="Ex. un chat qui miaule" autocomplete="off">
+    <button class="btn btn-green" id="sendImitWord">Valider le mot, à tout le monde d’imiter</button>
+    ${hostNext('🎲 Mot au hasard et imiter')}` : `
+    <p class="hint" style="text-align:center">Round spécial. <b>${esc(imit.chooserName || '?')}</b> a été tiré au sort et écrit le mot que tout le monde va imiter.</p>
+    ${hostNext('🎲 Mot au hasard et imiter')}`);
+  if (imit.isChooser) {
+    const input = document.getElementById('imitWordInput');
+    draftProvider = () => { const v = input.value.trim(); return v ? { word: v } : null; };
+    input.addEventListener('input', queueDraftSync);
+    document.getElementById('sendImitWord').onclick = async () => {
+      try { state = (await api('submitImitWord', { word: input.value })).state; showError(''); render(true); }
+      catch(e){ showError(e.message); }
+    };
+  }
+}
+function renderImitRecord() {
+  const imit = state.imit || {};
+  shell(`🎤 Round ${imit.round} sur ${imit.totalRounds}, imite !`, `
+    <p class="hint" style="text-align:center">${imit.custom
+      ? `Mot choisi par <b>${esc(imit.wordByName || imit.chooserName || '?')}</b>, tiré au sort pour ce round.`
+      : 'Mot tiré au hasard. Tout le monde imite le même mot.'}</p>
+    <div class="imit-word">${esc(imit.word)}</div>
+    ${imit.myRecorded ? '<div class="done" style="text-align:center">✅ Ton imitation est envoyée, tu peux la refaire avant la fin du temps.</div>' : ''}
+    <button class="btn btn-orange rec" data-i="imit">${imit.myRecorded ? '🎙️ Réenregistrer mon imitation' : '🎙️ Enregistrer mon imitation'}</button>
+    <div class="rec-preview" data-i="imit">${pendingRecordings.imit ? previewHtml('imit') : ''}</div>
+    <label>Pas de micro ? Écris comment tu l’aurais imité</label>
+    <input type="text" id="imitFallback" maxlength="300" placeholder="Ex. miaouuu très fort…">
+    <button class="btn btn-grey" id="sendImitText">Envoyer en texte</button>
+    <p class="hint">Le micro demande un site en HTTPS et ton autorisation. Volume du micro réglable dans 🔊 Son, jusqu’à 200 %.</p>
+    ${hostNext('🔊 Écouter les imitations')}`);
+  draftProvider = () => {
+    if (pendingRecordings.imit) return { audio: pendingRecordings.imit };
+    const txt = document.getElementById('imitFallback').value.trim();
+    return txt ? { fallbackText: txt } : null;
+  };
+  document.getElementById('imitFallback').addEventListener('input', queueDraftSync);
+  document.getElementById('sendImitText').onclick = async () => {
+    const txt = document.getElementById('imitFallback').value.trim();
+    if (!txt) return showError('Écris quelque chose, ou enregistre ton imitation.');
+    try { state = (await api('submitImitRecording', { fallbackText: txt })).state; showError(''); render(true); }
+    catch(e){ showError(e.message); }
+  };
+  app.querySelectorAll('.rec').forEach(b => b.onclick = () => recordLine(b, 'imit'));
+  bindPreviewButtons();
+}
+function stopImitPlayers() {
+  document.querySelectorAll('.imit-audio').forEach(a => { try { a.pause(); } catch(e){} });
+  document.querySelectorAll('.imit-card.playing').forEach(c => c.classList.remove('playing'));
+  imitPlayingId = null;
+  window.ddVoicePlaying = false;
+}
+function playImitEntry(playerId) {
+  stopImitPlayers();
+  const audio = app.querySelector(`.imit-audio[data-player="${playerId}"]`);
+  const card = app.querySelector(`.imit-card[data-player="${playerId}"]`);
+  if (!audio) { updateImitPlayButtons(); return; }
+  imitPlayingId = playerId;
+  if (card) card.classList.add('playing');
+  window.ddVoicePlaying = true;
+  audio.onended = () => { if (imitPlayingId === playerId) { stopImitPlayers(); updateImitPlayButtons(); } };
+  try { audio.currentTime = 0; } catch(e){}
+  const pr = audio.play();
+  if (pr && pr.catch) pr.catch(() => {
+    stopImitPlayers(); updateImitPlayButtons();
+    showError('Lecture bloquée par le navigateur, appuie sur Activer le son, puis l’hôte réappuie sur Play.');
+  });
+  updateImitPlayButtons();
+}
+function updateImitPlayButtons() {
+  app.querySelectorAll('.imit-play').forEach(b => {
+    const isPlaying = imitPlayingId === b.dataset.player;
+    b.textContent = isPlaying ? '⏸️ Stop' : '▶️ Play';
+  });
+}
+function updateImitVoteUI() {
+  const imit = state.imit || {};
+  const status = document.getElementById('imitVoteStatus');
+  if (status) status.textContent = `${imit.votedCount || 0} sur ${state.players.length} ont voté. ` +
+    (imit.myVote ? 'Ton vote est enregistré, tu peux le changer.' : 'Vote pour la meilleure imitation, 100 points par vote reçu.');
+  app.querySelectorAll('.imit-vote').forEach(b => {
+    const sel = imit.myVote === b.dataset.player;
+    b.classList.toggle('sel', sel);
+    b.textContent = sel ? '⭐ Ton vote' : '⭐ Voter';
+  });
+}
+function syncImitListen() {
+  if (!state || state.phase !== 'imitListen' || !state.imit) return;
+  updateImitVoteUI();
+  const c = state.imit.playControl || {};
+  if (c.nonce != null && c.nonce !== lastImitPlayNonce) {
+    lastImitPlayNonce = c.nonce;
+    if (c.playing && c.playerId) playImitEntry(c.playerId);
+    else { stopImitPlayers(); updateImitPlayButtons(); }
+  }
+}
+function renderImitListen() {
+  const imit = state.imit || {};
+  const entries = imit.entries || [];
+  lastImitPlayNonce = imit.playControl ? imit.playControl.nonce : null;
+  shell(`🔊 Round ${imit.round} sur ${imit.totalRounds}, écoutez les cris`, `
+    <div class="imit-word">${esc(imit.word)}</div>
+    <p class="hint" style="text-align:center">${state.isHost
+      ? 'Appuie sur Play sur qui tu veux pour écouter son imitation, pour tout le monde.'
+      : 'L’hôte appuie sur Play sur qui il veut, écoute les imitations.'}</p>
+    ${!state.isHost ? '<button class="btn btn-grey" id="imitSoundOn">🔊 Activer le son</button>' : ''}
+    <div class="imit-grid">${entries.map(e => `
+      <div class="imit-card" data-player="${e.playerId}">
+        ${imitAvatarHtml(e)}
+        <div class="imit-name">${esc(e.name)}${e.playerId === state.meId ? ' (toi)' : ''}</div>
+        ${e.audio ? `<audio class="imit-audio" data-player="${e.playerId}" preload="auto" src="${e.audio}"></audio>`
+          : e.fallbackText ? `<p class="hint">🎭 ${esc(e.fallbackText)}</p>`
+          : '<p class="hint">Pas d’imitation envoyée</p>'}
+        ${e.audio ? `<button class="btn btn-green imit-play" data-player="${e.playerId}" ${state.isHost ? '' : 'disabled'}>▶️ Play</button>` : ''}
+        <button class="btn btn-purple imit-vote" data-player="${e.playerId}"
+          ${e.playerId === state.meId && state.players.length > 1 ? 'disabled' : ''}>⭐ Voter</button>
+      </div>`).join('')}</div>
+    <p class="hint" style="text-align:center" id="imitVoteStatus"></p>
+    <p class="hint" style="text-align:center">Classement en cours : ${(imit.ranking || []).map(r => `${esc(r.name)} ${r.points} pts`).join(' · ')}</p>
+    ${hostNext(imit.round >= imit.totalRounds ? '🏆 Voir le classement final' : `➡️ Round ${imit.round + 1} sur ${imit.totalRounds}`)}`);
+  updateImitVoteUI();
+  const soundOn = document.getElementById('imitSoundOn');
+  if (soundOn) soundOn.onclick = () => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) { const ctx = new AC(); if (ctx.state === 'suspended') ctx.resume(); }
+    } catch(e){}
+    soundOn.textContent = '✅ Son activé';
+    showError('');
+  };
+  app.querySelectorAll('.imit-play').forEach(b => b.onclick = async () => {
+    try {
+      const stopping = imitPlayingId === b.dataset.player;
+      state = (await api(stopping ? 'imitStop' : 'imitPlay', { targetId: b.dataset.player })).state;
+      if (state.imit && state.imit.omitted && imit.entries) state.imit.entries = imit.entries;
+      syncImitListen();
+    } catch(e){ showError(e.message); }
+  });
+  app.querySelectorAll('.imit-vote').forEach(b => b.onclick = async () => {
+    try {
+      state = (await api('voteImit', { targetId: b.dataset.player })).state;
+      if (state.imit && state.imit.omitted && imit.entries) state.imit.entries = imit.entries;
+      showError(''); updateImitVoteUI();
+    } catch(e){ showError(e.message); }
+  });
+}
+function renderImitFinal() {
+  const imit = state.imit || {};
+  const medals = ['🥇','🥈','🥉'];
+  app.innerHTML = `<div class="card">
+    <h2 style="text-align:center">🏆 Classement final</h2>
+    <p class="hint" style="text-align:center">20 rounds d’imitation, 100 points par vote reçu.</p>
+    ${(imit.ranking || []).map((r, i) => `<div class="rank-row">
+      <span>${medals[i] || (i + 1) + '.'}</span>${imitAvatarHtml(r)}
+      <span>${esc(r.name)}${r.id === state.meId ? ' (toi)' : ''}</span>
+      <span class="rank-points">${r.points} pts</span>
+    </div>`).join('')}
+    ${imit.history && imit.history.length ? `<p class="hint">${imit.history.map(h =>
+      `Round ${h.round} : ${esc(h.word)}${h.wordByName ? ' (mot de ' + esc(h.wordByName) + ')' : ''}`).join('<br>')}</p>` : ''}
+    ${state.isHost
+      ? '<button class="btn btn-green" id="again">🔁 Rejouer (retour au salon)</button>'
+      : '<p class="hint" style="text-align:center">L’hôte peut relancer une partie.</p>'}
+  </div>`;
+  const again = document.getElementById('again');
+  if (again) again.onclick = async () => {
+    try { state = (await api('resetRoom')).state; render(true); } catch(e){ showError(e.message); }
+  };
+}
+
 /* ---------- Démarrage ---------- */
 (async () => {
   if (me) {
@@ -1443,7 +1674,11 @@ function pauseStory(pl) {
     drawing:{notes:[659.25,783.99,880,783.99,659.25,587.33,659.25,783.99],tempo:340,type:'triangle'},
     lines:{notes:[587.33,659.25,783.99,659.25,587.33,523.25,587.33,440],tempo:400,type:'sine'},
     dubbing:{notes:[329.63,392,440,392,493.88,440,392,329.63],tempo:500,type:'sine'},
-    screening:{notes:[783.99,880,1046.5,880,783.99,659.25,783.99,587.33],tempo:360,type:'triangle'}
+    screening:{notes:[783.99,880,1046.5,880,783.99,659.25,783.99,587.33],tempo:360,type:'triangle'},
+    imitWord:{notes:[392,440,493.88,587.33,493.88,440,392,329.63],tempo:460,type:'sine'},
+    imitRecord:{notes:[329.63,392,440,392,493.88,440,392,329.63],tempo:500,type:'sine'},
+    imitListen:{notes:[587.33,659.25,783.99,659.25,587.33,523.25,587.33,440],tempo:400,type:'sine'},
+    imitFinal:{notes:[783.99,880,1046.5,880,783.99,659.25,783.99,587.33],tempo:360,type:'triangle'}
   };
   function phase(){ try{ return (typeof state!=='undefined' && state && state.phase) ? state.phase : 'home'; }catch(e){ return 'home'; } }
   function ensure(){ if(!ctx) ctx=new (window.AudioContext||window.webkitAudioContext)(); if(ctx.state==='suspended') ctx.resume(); }

@@ -99,6 +99,22 @@ function roomState(room, me, opts) {
   };
 }
 function dubDone(room, player) { return storyDoneForPhase(room, player, 'dubbing'); }
+// Timeout autoritaire côté serveur : dès que le temps d'une étape est écoulé,
+// la partie passe à l'étape suivante. Un F5 après timeout ne rouvre donc
+// jamais l'étape terminée, et aucune soumission tardive n'est acceptée.
+function expirePhaseIfNeeded(room) {
+  if (!PHASE_OFFSET.hasOwnProperty(room.phase)) return false;
+  if (!room.phaseEndsAt || Date.now() < room.phaseEndsAt) return false;
+  const i = PHASES.indexOf(room.phase);
+  if (i >= 0 && i < PHASES.length - 1) { setPhase(room, PHASES[i + 1]); return true; }
+  return false;
+}
+function rejectIfExpired(a, phase) {
+  if (a.room.phase !== phase) return null;
+  if (!a.room.phaseEndsAt || Date.now() < a.room.phaseEndsAt) return null;
+  expirePhaseIfNeeded(a.room);
+  return { error: 'Temps écoulé, cette étape est terminée.', state: roomState(a.room, a.me) };
+}
 function setPhase(room, phase) {
   room.phase = phase;
   if (phase === 'screening') { room.screeningVersion = token(); room.screeningControl = { index: 0, playing: false, startedAt: null, pausedElapsedMs: 0 }; }
@@ -136,6 +152,7 @@ const api = {
   },
   getState(body) {
     const a = auth(body); if (a.error) return a;
+    expirePhaseIfNeeded(a.room);
     // À la projection, ne pas renvoyer toutes les voix en base64 à chaque synchro (1,5 s) :
     // le client qui a déjà cette version garde ses audios, ça évite les saccades de lecture.
     const omit = a.room.phase === 'screening' && a.room.screeningVersion &&
@@ -165,8 +182,11 @@ const api = {
   },
   advancePhase(body) {
     const a = auth(body); if (a.error) return a;
-    const expired = a.room.phaseEndsAt && Date.now() > a.room.phaseEndsAt;
+    const expired = a.room.phaseEndsAt && Date.now() >= a.room.phaseEndsAt;
     if (!a.me.host && !expired) return { error: 'Seul l’hôte peut passer à la suite (ou attends la fin du temps).' };
+    if (expired && expirePhaseIfNeeded(a.room)) return { state: roomState(a.room, a.me) };
+    // Clic périmé : l'auto-skip a déjà fait avancer la partie, on ne saute pas une étape de plus.
+    if (body.fromPhase && body.fromPhase !== a.room.phase) return { state: roomState(a.room, a.me) };
     const i = PHASES.indexOf(a.room.phase);
     if (i >= 0 && i < PHASES.length - 1) setPhase(a.room, PHASES[i + 1]);
     return { state: roomState(a.room, a.me) };
@@ -174,6 +194,7 @@ const api = {
   resetRoom(body) {
     const a = auth(body); if (a.error) return a;
     if (!a.me.host) return { error: 'Seul l’hôte peut relancer.' };
+    if (a.room.phase !== 'screening') return { error: 'On ne repart au salon qu’après la projection.' };
     a.room.stories = []; setPhase(a.room, 'lobby');
     return { state: roomState(a.room, a.me) };
   },
@@ -205,6 +226,8 @@ const api = {
   },
   submitPremise(body) {
     const a = auth(body); if (a.error) return a;
+    const expired = rejectIfExpired(a, 'premise'); if (expired) return expired;
+    if (a.room.phase !== 'premise') return { state: roomState(a.room, a.me) };
     const s = assignedStory(a.room, a.me, 'premise'); if (!s) return { error: 'Pas d’histoire.' };
     s.premise = clean(body.premise, 300);
     if (!s.premise) return { error: 'Écris une histoire.' };
@@ -213,6 +236,8 @@ const api = {
   },
   submitDrawing(body) {
     const a = auth(body); if (a.error) return a;
+    const expired = rejectIfExpired(a, 'drawing'); if (expired) return expired;
+    if (a.room.phase !== 'drawing') return { state: roomState(a.room, a.me) };
     const s = assignedStory(a.room, a.me, 'drawing'); if (!s) return { error: 'Pas d’histoire.' };
     const validImg = d => typeof d === 'string' &&
       (d.startsWith('data:image/png;base64,') || d.startsWith('data:image/jpeg;base64,')) &&
@@ -236,6 +261,8 @@ const api = {
   },
   submitLines(body) {
     const a = auth(body); if (a.error) return a;
+    const expired = rejectIfExpired(a, 'lines'); if (expired) return expired;
+    if (a.room.phase !== 'lines') return { state: roomState(a.room, a.me) };
     const s = assignedStory(a.room, a.me, 'lines'); if (!s) return { error: 'Pas d’histoire.' };
     const lines = Array.isArray(body.lines) ? body.lines.slice(0, 6) : [];
     s.lines = lines.map(l => ({ character: clean(l.character, 30) || 'Personnage',
@@ -247,6 +274,8 @@ const api = {
   },
   submitRecording(body) {
     const a = auth(body); if (a.error) return a;
+    const expired = rejectIfExpired(a, 'dubbing'); if (expired) return expired;
+    if (a.room.phase !== 'dubbing') return { state: roomState(a.room, a.me) };
     const s = assignedStory(a.room, a.me, 'dubbing');
     if (!s) return { error: 'Pas d’histoire à doubler.' };
     const i = parseInt(body.index, 10);
@@ -283,7 +312,9 @@ const server = http.createServer((req, res) => {
       let body = {};
       try { body = JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch (e) { /* corps vide */ }
       const fn = api[action];
-      const out = fn ? fn(body) : { error: 'Action inconnue.' };
+      let out;
+      try { out = fn ? fn(body) : { error: 'Action inconnue.' }; }
+      catch (e) { console.error('Erreur API', action, e); out = { error: 'Petit bug serveur, réessaie.' }; }
       res.writeHead(out.error ? 400 : 200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(out));
     });

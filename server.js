@@ -49,10 +49,91 @@ function storyDoneForPhase(room, player, phase) {
   }
   return false;
 }
+// Brouillons envoyés automatiquement pendant chaque manche : si le temps
+// s'écoule ou si l'hôte passe à la suite avant validation, le travail commencé
+// est validé tout seul. Un brouillon vide n'écrase jamais rien.
+function validImgData(d) {
+  return typeof d === 'string' &&
+    (d.startsWith('data:image/png;base64,') || d.startsWith('data:image/jpeg;base64,')) &&
+    d.length <= 2 * 1024 * 1024;
+}
+function validAudioData(audio) {
+  return audio && audio.length >= 100 && audio.length <= 6 * 1024 * 1024 &&
+    /^data:audio\/(mp4|mpeg|webm|ogg|wav|x-wav|aac|m4a|x-m4a)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+={0,2}$/.test(audio);
+}
+function cleanLines(lines) {
+  return (Array.isArray(lines) ? lines.slice(0, 6) : []).map(l => ({
+    character: clean(l && l.character, 30) || 'Personnage',
+    text: clean(l && l.text, 200),
+    direction: clean(l && l.direction, 40) || 'Normal'
+  })).filter(l => l.text);
+}
+function storeDraft(room, me, phase, body) {
+  const s = assignedStory(room, me, phase); if (!s) return false;
+  s.drafts = s.drafts || {};
+  let draft = null;
+  if (phase === 'premise') {
+    const premise = clean(body.premise, 300);
+    if (premise) draft = { premise };
+  } else if (phase === 'drawing') {
+    if (Array.isArray(body.frames) && body.frames.length && body.hasDrawing) {
+      if (body.frames.length > 50 || !body.frames.every(validImgData)) return false;
+      draft = { frames: body.frames.slice(), drawing: body.frames[0] };
+    } else if (body.hasDrawing && validImgData(String(body.drawing || ''))) {
+      draft = { frames: [String(body.drawing)], drawing: String(body.drawing) };
+    }
+  } else if (phase === 'lines') {
+    const lines = cleanLines(body.lines);
+    if (lines.length) draft = { lines };
+  } else if (phase === 'dubbing') {
+    const items = Array.isArray(body.recordings) ? body.recordings : [];
+    const recordings = {};
+    for (const item of items) {
+      const i = parseInt(item && item.index, 10);
+      if (!(i >= 0 && i < s.lines.length)) continue;
+      const audio = item.audio ? String(item.audio) : null;
+      const fallbackText = clean(item.fallbackText, 300) || null;
+      if (audio && !validAudioData(audio)) continue;
+      if (audio || fallbackText) recordings[i] = { audio, fallbackText };
+    }
+    if (Object.keys(recordings).length) draft = { recordings };
+  }
+  if (!draft) return false;
+  s.drafts[phase + ':' + me.id] = draft;
+  return true;
+}
+function applyDrafts(room, phase) {
+  if (!PHASE_OFFSET.hasOwnProperty(phase)) return;
+  for (const player of room.players) {
+    const s = assignedStory(room, player, phase); if (!s || !s.drafts) continue;
+    const draft = s.drafts[phase + ':' + player.id]; if (!draft) continue;
+    if (phase === 'premise' && draft.premise) s.premise = draft.premise;
+    else if (phase === 'drawing' && draft.frames && draft.frames.length) {
+      s.frames = draft.frames; s.drawing = draft.drawing;
+      s.credits = s.credits || {}; s.credits.drawingById = player.id;
+    } else if (phase === 'lines' && draft.lines && draft.lines.length) {
+      s.lines = draft.lines;
+      s.credits = s.credits || {}; s.credits.linesById = player.id;
+    } else if (phase === 'dubbing' && draft.recordings) {
+      for (const [i, rec] of Object.entries(draft.recordings)) {
+        const prev = s.recordings[i] && s.recordings[i].byId === player.id ? s.recordings[i] : null;
+        s.recordings[i] = { byId: player.id, byName: player.name,
+          audio: rec.audio || (prev ? prev.audio : null),
+          fallbackText: rec.fallbackText || (prev ? prev.fallbackText : null) };
+      }
+    }
+    delete s.drafts[phase + ':' + player.id];
+  }
+}
+function clearDraft(room, me, phase) {
+  const s = assignedStory(room, me, phase);
+  if (s && s.drafts) delete s.drafts[phase + ':' + me.id];
+}
 function maybeAutoAdvance(room) {
   if (!PHASE_OFFSET.hasOwnProperty(room.phase)) return false;
   if (!room.players.length || !room.stories.length) return false;
   if (!room.players.every(p => storyDoneForPhase(room, p, room.phase))) return false;
+  applyDrafts(room, room.phase);
   const i = PHASES.indexOf(room.phase);
   if (i >= 0 && i < PHASES.length - 1) { setPhase(room, PHASES[i + 1]); return true; }
   return false;
@@ -105,6 +186,7 @@ function dubDone(room, player) { return storyDoneForPhase(room, player, 'dubbing
 function expirePhaseIfNeeded(room) {
   if (!PHASE_OFFSET.hasOwnProperty(room.phase)) return false;
   if (!room.phaseEndsAt || Date.now() < room.phaseEndsAt) return false;
+  applyDrafts(room, room.phase);
   const i = PHASES.indexOf(room.phase);
   if (i >= 0 && i < PHASES.length - 1) { setPhase(room, PHASES[i + 1]); return true; }
   return false;
@@ -176,7 +258,7 @@ const api = {
     const a = auth(body); if (a.error) return a;
     if (!a.me.host) return { error: 'Seul l’hôte peut lancer la partie.' };
     if (a.room.players.length < 2 && !isTesteur(a.me.name)) return { error: 'En attente d’autres joueurs, minimum 2 pour lancer la partie.' };
-    a.room.stories = a.room.players.map(p => ({ ownerId: p.id, premise: '', drawing: null, frames: [], lines: [], recordings: {}, credits: {} }));
+    a.room.stories = a.room.players.map(p => ({ ownerId: p.id, premise: '', drawing: null, frames: [], lines: [], recordings: {}, credits: {}, drafts: {} }));
     setPhase(a.room, 'premise');
     return { state: roomState(a.room, a.me) };
   },
@@ -187,6 +269,7 @@ const api = {
     if (expired && expirePhaseIfNeeded(a.room)) return { state: roomState(a.room, a.me) };
     // Clic périmé : l'auto-skip a déjà fait avancer la partie, on ne saute pas une étape de plus.
     if (body.fromPhase && body.fromPhase !== a.room.phase) return { state: roomState(a.room, a.me) };
+    applyDrafts(a.room, a.room.phase);
     const i = PHASES.indexOf(a.room.phase);
     if (i >= 0 && i < PHASES.length - 1) setPhase(a.room, PHASES[i + 1]);
     return { state: roomState(a.room, a.me) };
@@ -224,6 +307,18 @@ const api = {
     c.playing = false; c.startedAt = null; c.pausedElapsedMs = 0;
     return { state: roomState(a.room, a.me) };
   },
+  saveDraft(body) {
+    const a = auth(body); if (a.error) return a;
+    const phase = String(body.phase || '');
+    // Brouillon accepté uniquement pendant sa manche et avant la fin du temps :
+    // après timeout, aucun redessin ni resoumission, même via un brouillon.
+    if (phase !== a.room.phase || !PHASE_OFFSET.hasOwnProperty(phase)) return { ok: true, saved: false };
+    if (a.room.phaseEndsAt && Date.now() >= a.room.phaseEndsAt) {
+      expirePhaseIfNeeded(a.room);
+      return { ok: true, saved: false, state: roomState(a.room, a.me) };
+    }
+    return { ok: true, saved: storeDraft(a.room, a.me, phase, body) };
+  },
   submitPremise(body) {
     const a = auth(body); if (a.error) return a;
     const expired = rejectIfExpired(a, 'premise'); if (expired) return expired;
@@ -231,6 +326,7 @@ const api = {
     const s = assignedStory(a.room, a.me, 'premise'); if (!s) return { error: 'Pas d’histoire.' };
     s.premise = clean(body.premise, 300);
     if (!s.premise) return { error: 'Écris une histoire.' };
+    clearDraft(a.room, a.me, 'premise');
     maybeAutoAdvance(a.room);
     return { state: roomState(a.room, a.me) };
   },
@@ -239,15 +335,14 @@ const api = {
     const expired = rejectIfExpired(a, 'drawing'); if (expired) return expired;
     if (a.room.phase !== 'drawing') return { state: roomState(a.room, a.me) };
     const s = assignedStory(a.room, a.me, 'drawing'); if (!s) return { error: 'Pas d’histoire.' };
-    const validImg = d => typeof d === 'string' &&
-      (d.startsWith('data:image/png;base64,') || d.startsWith('data:image/jpeg;base64,')) &&
-      d.length <= 2 * 1024 * 1024;
+    const validImg = validImgData;
     if (Array.isArray(body.frames) && body.frames.length) {
       if (body.frames.length > 50) return { error: '50 feuilles maximum.' };
       if (!body.frames.every(validImg)) return { error: 'Animation invalide ou trop lourde.' };
       s.frames = body.frames;
       s.drawing = body.frames[0];
       s.credits = s.credits || {}; s.credits.drawingById = a.me.id;
+      clearDraft(a.room, a.me, 'drawing');
       maybeAutoAdvance(a.room);
       return { state: roomState(a.room, a.me) };
     }
@@ -256,6 +351,7 @@ const api = {
     s.drawing = d;
     s.frames = [d];
     s.credits = s.credits || {}; s.credits.drawingById = a.me.id;
+    clearDraft(a.room, a.me, 'drawing');
     maybeAutoAdvance(a.room);
     return { state: roomState(a.room, a.me) };
   },
@@ -264,11 +360,10 @@ const api = {
     const expired = rejectIfExpired(a, 'lines'); if (expired) return expired;
     if (a.room.phase !== 'lines') return { state: roomState(a.room, a.me) };
     const s = assignedStory(a.room, a.me, 'lines'); if (!s) return { error: 'Pas d’histoire.' };
-    const lines = Array.isArray(body.lines) ? body.lines.slice(0, 6) : [];
-    s.lines = lines.map(l => ({ character: clean(l.character, 30) || 'Personnage',
-      text: clean(l.text, 200), direction: clean(l.direction, 40) || 'Normal' })).filter(l => l.text);
+    s.lines = cleanLines(body.lines);
     if (!s.lines.length) return { error: 'Écris au moins une réplique.' };
     s.credits = s.credits || {}; s.credits.linesById = a.me.id;
+    clearDraft(a.room, a.me, 'lines');
     maybeAutoAdvance(a.room);
     return { state: roomState(a.room, a.me) };
   },
@@ -285,15 +380,17 @@ const api = {
     if (!audio && !fallbackText) return { error: 'Enregistre ta voix ou écris un texte.' };
     // Formats acceptés : ceux que les téléphones savent enregistrer et relire.
     // Le client convertit en WAV ; mp4/webm/ogg restent acceptés en secours.
-    const audioOk = audio && audio.length >= 100 && audio.length <= 6 * 1024 * 1024 &&
-      /^data:audio\/(mp4|mpeg|webm|ogg|wav|x-wav|aac|m4a|x-m4a)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+={0,2}$/.test(audio);
+    const audioOk = validAudioData(audio);
     if (audio && !audioOk) return { error: 'Audio invalide, vide ou trop lourd. Réenregistre ta voix.' };
     // Fusion sans perte : envoyer un texte n'efface pas la voix déjà envoyée, et inversement.
     const prev = s.recordings[i] && s.recordings[i].byId === a.me.id ? s.recordings[i] : null;
     s.recordings[i] = { byId: a.me.id, byName: a.me.name,
       audio: audio || (prev ? prev.audio : null),
       fallbackText: fallbackText || (prev ? prev.fallbackText : null) };
-    if (a.room.phase === 'screening') a.room.screeningVersion = token();
+    if (s.drafts && s.drafts['dubbing:' + a.me.id]) {
+      delete s.drafts['dubbing:' + a.me.id].recordings[i];
+      if (!Object.keys(s.drafts['dubbing:' + a.me.id].recordings).length) delete s.drafts['dubbing:' + a.me.id];
+    }
     maybeAutoAdvance(a.room);
     return { state: roomState(a.room, a.me) };
   }

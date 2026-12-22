@@ -45,7 +45,15 @@ function clean(s, max) { return String(s == null ? '' : s).trim().slice(0, max);
 
 function isTesteur(name) { return String(name || '').trim().toLowerCase() === 'testeur'; }
 function cleanAvatar(a){ if(typeof a==='string' && a.startsWith('data:image/') && a.length<=80000) return a; return clean(a,4)||'🎨'; }
-function publicPlayer(p) { return { id: p.id, name: p.name, avatar: p.avatar, color: p.color, host: p.host }; }
+function publicPlayer(p) { return { id: p.id, name: p.name, avatar: p.avatar, color: p.color, host: p.host, flash67: !!p.flash67 }; }
+// Easter egg 67 : pseudo « 67 » + son à 67 % (musique ou effets) = pseudo
+// bleu et jaune clignotant, visible par tout le salon via l'état serveur.
+function updateFlash67(player, body) {
+  const vols = [body && body.musicVol, body && body.fxVol].map(v => parseInt(v, 10));
+  player.flash67 = String(player.name || '').trim() === '67' &&
+    (vols.includes(67) || (body && body.sound67 === true));
+  return player.flash67;
+}
 // Joueurs encore dans le salon. Un joueur expulsé reste en mémoire comme
 // participant fantôme de la partie en cours : la rotation des histoires ne
 // bouge pas, mais il n'apparaît plus, ne peut plus agir ni revenir.
@@ -180,7 +188,7 @@ function playerName(room, id) { const p = room.players.find(x => x.id === id); r
 function imitRanking(room) {
   const imit = room.imit || { scores: {} };
   return activePlayers(room).map(p => ({ id: p.id, name: p.name, avatar: p.avatar, color: p.color,
-      points: (imit.scores && imit.scores[p.id]) || 0 }))
+      flash67: !!p.flash67, points: (imit.scores && imit.scores[p.id]) || 0 }))
     .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
 }
 function randomImitWord(room) {
@@ -282,7 +290,7 @@ function imitState(room, me, opts) {
     // Menu des cris : tous les joueurs, leur imitation du round en cours.
     entries: (inListen && !opts.omitImitAudio) ? activePlayers(room).map(p => {
       const rec = imit.recordings[p.id];
-      return { playerId: p.id, name: p.name, avatar: p.avatar, color: p.color,
+      return { playerId: p.id, name: p.name, avatar: p.avatar, color: p.color, flash67: !!p.flash67,
         audio: rec ? rec.audio : null, fallbackText: rec ? rec.fallbackText : null,
         hasImitation: !!rec };
     }) : null,
@@ -378,7 +386,8 @@ const api = {
     const name = clean(body.name, 20) || 'Joueur';
     const room = { code: code6(), phase: 'lobby', mode: ['animation','imitation'].includes(body.mode) ? body.mode : 'classique', roundSeconds: 120, imitRounds: cleanImitRounds(body.imitRounds) || IMIT_TOTAL_ROUNDS, phaseEndsAt: null, players: [], stories: [], imit: null, bannedNames: [], participantIds: [] };
     const me = { id: crypto.randomUUID(), name, avatar: cleanAvatar(body.avatar),
-      color: clean(body.color, 9) || '#7c3aed', host: true, tokenHash: '' };
+      color: clean(body.color, 9) || '#7c3aed', host: true, tokenHash: '', flash67: false };
+    updateFlash67(me, body);
     const t = token(); me.tokenHash = hash(t);
     room.players.push(me); rooms.set(room.code, room);
     return { code: room.code, playerId: me.id, token: t, state: roomState(room, me) };
@@ -393,7 +402,8 @@ const api = {
     if (room.phase !== 'lobby') return { error: 'La partie a déjà commencé.' };
     if (activePlayers(room).length >= 12) return { error: 'Salon plein (12 joueurs max).' };
     const me = { id: crypto.randomUUID(), name: clean(body.name, 20) || 'Joueur',
-      avatar: cleanAvatar(body.avatar), color: clean(body.color, 9) || '#2563eb', host: false, tokenHash: '' };
+      avatar: cleanAvatar(body.avatar), color: clean(body.color, 9) || '#2563eb', host: false, tokenHash: '', flash67: false };
+    updateFlash67(me, body);
     const t = token(); me.tokenHash = hash(t);
     room.players.push(me);
     return { code: room.code, playerId: me.id, token: t, state: roomState(room, me) };
@@ -408,6 +418,11 @@ const api = {
     const omitImit = a.room.phase === 'imitListen' && a.room.imit && a.room.imit.version &&
       body.imitVersion === a.room.imit.version;
     return { state: roomState(a.room, a.me, { omitScreeningAudio: omit, omitImitAudio: omitImit }) };
+  },
+  setSound67(body) {
+    const a = auth(body); if (a.error) return a;
+    updateFlash67(a.me, body);
+    return { state: roomState(a.room, a.me) };
   },
   leaveRoom(body) {
     const a = auth(body); if (a.error) return a;

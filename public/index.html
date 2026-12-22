@@ -84,6 +84,14 @@
   .badge { padding:4px 10px; border-radius:999px; background:#fef3c7; color:#92400e; font-size:13px; white-space:nowrap; }
   .done { color:#16a34a; font-weight:900; white-space:nowrap; }
   .player-name { min-width:0; overflow-wrap:anywhere; }
+  /* Easter egg 67 : pseudo « 67 » + son à 67 % */
+  .flash67 { display:inline-block; padding:1px 8px; border-radius:999px; font-weight:900;
+    animation:flash67 .45s steps(1,end) infinite; }
+  @keyframes flash67 {
+    0%,49% { background:#2563eb; color:#fde047; box-shadow:0 0 0 2px #fde047; }
+    50%,100% { background:#fde047; color:#1d4ed8; box-shadow:0 0 0 2px #2563eb; }
+  }
+  input#name.flash67 { animation:flash67 .45s steps(1,end) infinite; }
   .kick-btn { margin-left:auto; flex:0 0 auto; padding:9px 13px; border:3px solid #fecaca; border-radius:999px;
     background:#fff1f2; color:#be123c; font:inherit; font-size:14px; font-weight:900; cursor:pointer;
     box-shadow:0 3px 0 #fecaca; }
@@ -280,6 +288,53 @@ async function api(action, body) {
 }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
+/* Easter egg 67 : pseudo « 67 » et son à 67 % (musique ou effets), le pseudo
+   clignote en bleu et jaune. L'état passe par le serveur, donc les autres
+   joueurs le voient aussi, partout où le pseudo s'affiche. */
+function soundPercents() {
+  if (window.ddSoundPercents) return window.ddSoundPercents();
+  try { const v = JSON.parse(localStorage.getItem('dd-sound') || '{}');
+    return [Math.round((v.musicVol == null ? 0.7 : v.musicVol) * 100),
+            Math.round((v.fxVol == null ? 0.8 : v.fxVol) * 100)]; } catch(e) { return [70, 80]; }
+}
+function soundIs67() { return soundPercents().includes(67); }
+function flash67For(name, id) {
+  const n = String(name == null ? '' : name).trim();
+  if (n !== '67' || !state || !state.players) return false;
+  const player = id ? state.players.find(p => p.id === id)
+                    : state.players.find(p => String(p.name).trim() === '67');
+  if (!player) return false;
+  // Pour soi-même, le réglage local fait foi tout de suite, sans attendre la synchro.
+  if (player.id === state.meId) return soundIs67();
+  return !!player.flash67;
+}
+function nameHtml(name, id) {
+  const n = name == null || name === '' ? '?' : name;
+  return `<span data-flash-name="${esc(n)}"${id ? ` data-player-id="${esc(id)}"` : ''} class="${flash67For(n, id) ? 'flash67' : ''}">${esc(n)}</span>`;
+}
+function refreshFlash67Dom() {
+  document.querySelectorAll('[data-flash-name]').forEach(el =>
+    el.classList.toggle('flash67', flash67For(el.dataset.flashName, el.dataset.playerId)));
+  const input = document.getElementById('name');
+  if (input) input.classList.toggle('flash67', input.value.trim() === '67' && soundIs67());
+}
+let lastSoundSent = null;
+function syncSound67(force) {
+  refreshFlash67Dom();
+  if (!me || !state) return;
+  const vols = soundPercents(), key = vols.join('/');
+  if (!force && key === lastSoundSent) return;
+  lastSoundSent = key;
+  api('setSound67', { musicVol: vols[0], fxVol: vols[1] }).then(d => {
+    if (d.state && state) {
+      state.players = d.state.players;
+      if (state.imit && d.state.imit) state.imit.ranking = d.state.imit.ranking;
+    }
+    refreshFlash67Dom();
+  }).catch(() => { lastSoundSent = null; });
+}
+window.ddSoundChanged = function() { syncSound67(); };
+
 function modeHintText(mode) {
   if (mode === 'animation') return 'Dessine une animation feuille par feuille, 50 feuilles maximum.';
   if (mode === 'imitation') return 'Un mot tiré au hasard, tout le monde l’imite à la voix. Nombre de manches au choix dans le salon, tous les 5 rounds un joueur écrit le mot, classement à la fin.';
@@ -336,9 +391,12 @@ function renderHome() {
     app.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('sel', x === b));
     document.getElementById('modeHint').textContent = modeHintText(chosenMode);
   });
+  document.getElementById('name').addEventListener('input', refreshFlash67Dom);
+  refreshFlash67Dom();
   const name = () => document.getElementById('name').value.trim() || 'Joueur';
+  const vols = () => ({ musicVol: soundPercents()[0], fxVol: soundPercents()[1] });
   document.getElementById('create').onclick = async () => {
-    try { showError(''); const d = await api('createRoom', { name:name(), avatar:chosenAvatar, mode:chosenMode });
+    try { showError(''); const d = await api('createRoom', Object.assign({ name:name(), avatar:chosenAvatar, mode:chosenMode }, vols()));
       me = { code:d.code, playerId:d.playerId, token:d.token };
       localStorage.setItem('dd-me', JSON.stringify(me)); state = d.state; startPolling(); render();
     } catch(e){ showError(e.message); }
@@ -347,7 +405,7 @@ function renderHome() {
     const code = document.getElementById('joinCode').value.trim().toUpperCase();
     if (kickedCodes().includes(code)) return showError('Tu as été expulsé de ce salon par l’hôte, tu ne peux pas y revenir.');
     try { showError('');
-      const d = await api('joinRoom', { code, name:name(), avatar:chosenAvatar });
+      const d = await api('joinRoom', Object.assign({ code, name:name(), avatar:chosenAvatar }, vols()));
       me = { code:d.code, playerId:d.playerId, token:d.token };
       localStorage.setItem('dd-me', JSON.stringify(me)); state = d.state; startPolling(); render();
     } catch(e){ showError(e.message); }
@@ -431,7 +489,7 @@ function timerHtml() {
 function playersHtml(showDone) {
   return `<ul class="players">${state.players.map(p => `<li>
     <span class="av" style="background:${esc(p.color)}22">${p.avatar && p.avatar.startsWith('data:') ? `<img src="${p.avatar}" alt="">` : esc(p.avatar)}</span>
-    <span class="player-name">${esc(p.name)}</span>
+    <span class="player-name">${nameHtml(p.name, p.id)}</span>
     ${p.id===state.meId?'<span class="badge">toi</span>':''}
     ${p.host?'<span class="badge">👑 hôte</span>':''}
     ${showDone && state.done[p.id] ? '<span class="done">✅ fini</span>' : ''}
@@ -501,6 +559,7 @@ function render(force) {
   if (!phaseChanged && !force && state.phase === 'screening') {
     const pz = document.getElementById('playersZone');
     if (pz) { pz.innerHTML = playersHtml(false); bindKickButtons(); }
+    refreshFlash67Dom();
     if (screeningSig() !== lastScreeningSig) {
       const c = state.screeningControl || {};
       const prevIndex = lastScreeningSig ? +lastScreeningSig.split('|')[0] : null;
@@ -516,11 +575,12 @@ function render(force) {
     app.querySelectorAll('.imit-card').forEach(card => {
       if (!state.players.some(p => p.id === card.dataset.player)) card.remove();
     });
+    refreshFlash67Dom();
     syncImitListen();
     return;
   }
   if (!phaseChanged && !force && state.phase === 'imitFinal') {
-    const sig = state.players.map(p => p.id).join('|');
+    const sig = state.players.map(p => p.id + (p.flash67 ? ':67' : '')).join('|');
     if (sig !== lastPlayersSig) { lastPlayersSig = sig; renderImitFinal(); }
     return;
   }
@@ -529,6 +589,7 @@ function render(force) {
     // on met juste à jour le minuteur et les « fini ».
     const t = document.getElementById('timerZone'); if (t) t.innerHTML = timerHtml();
     const pz = document.getElementById('playersZone'); if (pz) { pz.innerHTML = playersHtml(true); bindKickButtons(); }
+    refreshFlash67Dom();
     return;
   }
   // Vrai changement d'écran seulement : on arrête les animations/voix de l'écran précédent
@@ -539,7 +600,7 @@ function render(force) {
   frameRegistry = [];
   draftProvider = null;
   lastPhase = state.phase;
-  lastPlayersSig = state.players.map(p => p.id).join('|');
+  lastPlayersSig = state.players.map(p => p.id + (p.flash67 ? ':67' : '')).join('|');
   ({ lobby:renderLobby, premise:renderPremise, drawing:renderDrawing,
      lines:renderLines, dubbing:renderDubbing, screening:renderScreening,
      imitWord:renderImitWord, imitRecord:renderImitRecord,
@@ -653,7 +714,7 @@ function renderPremise() {
 
 function renderDrawing() {
   const isAnim = state.mode === 'animation';
-  shell(isAnim ? '🎞️ Anime l’histoire de ' + esc(state.myStory ? state.myStory.ownerName : '') : '🎨 Dessine l’histoire de ' + esc(state.myStory ? state.myStory.ownerName : ''), `
+  shell(isAnim ? '🎞️ Anime l’histoire de ' + nameHtml(state.myStory ? state.myStory.ownerName : '') : '🎨 Dessine l’histoire de ' + nameHtml(state.myStory ? state.myStory.ownerName : ''), `
     <p class="hint">« ${esc(state.myStory ? state.myStory.premise : '')} »</p>
     ${isAnim ? `<div class="anim-bar">
       <button class="tool" id="prevFrame">◀</button>
@@ -941,7 +1002,7 @@ function renderLines() {
   const existing = (state.myStory && state.myStory.lines.length) ? state.myStory.lines : [{}];
   shell('💬 Écris les dialogues', `
     ${animImgHtml(state.myStory ? state.myStory.frames : null, state.myStory ? state.myStory.drawing : null)}
-    <p class="hint">Tu écris les dialogues de l’histoire de <b>${esc(state.myStory ? state.myStory.ownerName : '')}</b>. Un autre ami va les doubler sans voir le dessin. Sois cruel.</p>
+    <p class="hint">Tu écris les dialogues de l’histoire de <b>${nameHtml(state.myStory ? state.myStory.ownerName : '')}</b>. Un autre ami va les doubler sans voir le dessin. Sois cruel.</p>
     <div id="rows">${existing.map(lineRow).join('')}</div>
     <button class="btn btn-grey" id="add">➕ Ajouter une réplique (6 max)</button>
     <button class="btn btn-green" id="send">Valider mes dialogues</button>
@@ -969,7 +1030,7 @@ function renderDubbing() {
   const isAnim = state.mode === 'animation' && dub && dub.frameCount > 0;
   const duration = isAnim ? (dub.durationSeconds || dub.frameCount * FRAME_MS / 1000) : 0;
   shell('🎤 À toi de doubler !', `
-    <p class="hint">Tu doubles l’histoire de <b>${esc(dub ? dub.ownerName : '?')}</b>, sans voir son dessin. Bonne chance.</p>
+    <p class="hint">Tu doubles l’histoire de <b>${nameHtml(dub ? dub.ownerName : '?')}</b>, sans voir son dessin. Bonne chance.</p>
     ${isAnim ? `<div class="anim-duration">🎞️ Animation : ${dub.frameCount} feuille${dub.frameCount > 1 ? 's' : ''}, environ ${formatSeconds(duration)} seconde${duration > 1 ? 's' : ''}<br>
       <span style="font-size:15px">Fais tenir tes voix dans ce temps, l’animation se répétera en boucle à la projection.</span></div>` : ''}
     <div id="dubLines">${dub ? dub.lines.map(l => `
@@ -1252,9 +1313,9 @@ function renderScreening() {
         : '<p class="hint" style="text-align:center">L’hôte pilote la projection, regarde et écoute.</p>'}
     </div>
     <div class="card screen screen-card" data-story="${si}">
-      <h2>L’histoire de ${esc(s.ownerName)}</h2>
+      <h2>L’histoire de ${nameHtml(s.ownerName)}</h2>
       <p class="hint">« ${esc(s.premise)} »</p>
-      ${s.credits ? `<p class="hint">✍️ Histoire : ${esc(s.credits.premiseBy || s.ownerName)} · 🎨 Dessin : ${esc(s.credits.drawingBy || '?')} · 💬 Dialogues : ${esc(s.credits.linesBy || '?')} · 🎤 Doublage : ${esc(s.credits.dubbingBy || '?')}</p>` : ''}
+      ${s.credits ? `<p class="hint">✍️ Histoire : ${nameHtml(s.credits.premiseBy || s.ownerName)} · 🎨 Dessin : ${nameHtml(s.credits.drawingBy || '?')} · 💬 Dialogues : ${nameHtml(s.credits.linesBy || '?')} · 🎤 Doublage : ${nameHtml(s.credits.dubbingBy || '?')}</p>` : ''}
       ${state.mode === 'animation' && s.frames && s.frames.length
         ? `<p class="hint">🎞️ ${s.frames.length} feuille${s.frames.length > 1 ? 's' : ''}, environ ${formatSeconds(s.frames.length * FRAME_MS / 1000)} secondes, en boucle</p>` : ''}
       ${(s.frames && s.frames.length) || s.drawing ? animImgHtml(s.frames, s.drawing, false) : '<p class="hint">Pas de dessin</p>'}
@@ -1267,7 +1328,7 @@ function renderScreening() {
       ${s.lines.map(l => `<div class="dub-line">
         <span class="who">${esc(l.character)}</span> <span class="dir">${esc(l.direction)}</span>
         <div class="txt">« ${esc(l.text)} »</div>
-        ${l.dubbedBy ? `<div class="hint">Doublé par ${esc(l.dubbedBy)}</div>` : ''}
+        ${l.dubbedBy ? `<div class="hint">Doublé par ${nameHtml(l.dubbedBy)}</div>` : ''}
         ${l.audio ? `<audio class="voice-audio" preload="auto" src="${l.audio}"></audio>` : ''}
         ${l.fallbackText ? `<div>🎭 ${esc(l.fallbackText)}</div>` : ''}
       </div>`).join('')}
@@ -1560,7 +1621,7 @@ function renderImitWord() {
     <input type="text" id="imitWordInput" maxlength="80" placeholder="Ex. un chat qui miaule" autocomplete="off">
     <button class="btn btn-green" id="sendImitWord">Valider le mot, à tout le monde d’imiter</button>
     ${hostNext('🎲 Mot au hasard et imiter')}` : `
-    <p class="hint" style="text-align:center">Round spécial. <b>${esc(imit.chooserName || '?')}</b> a été tiré au sort et écrit le mot que tout le monde va imiter.</p>
+    <p class="hint" style="text-align:center">Round spécial. <b>${nameHtml(imit.chooserName || '?', imit.chooserId)}</b> a été tiré au sort et écrit le mot que tout le monde va imiter.</p>
     ${hostNext('🎲 Mot au hasard et imiter')}`);
   if (imit.isChooser) {
     const input = document.getElementById('imitWordInput');
@@ -1576,7 +1637,7 @@ function renderImitRecord() {
   const imit = state.imit || {};
   shell(`🎤 Round ${imit.round} sur ${imit.totalRounds}, imite !`, `
     <p class="hint" style="text-align:center">${imit.custom
-      ? `Mot choisi par <b>${esc(imit.wordByName || imit.chooserName || '?')}</b>, tiré au sort pour ce round.`
+      ? `Mot choisi par <b>${nameHtml(imit.wordByName || imit.chooserName || '?')}</b>, tiré au sort pour ce round.`
       : 'Mot tiré au hasard. Tout le monde imite le même mot.'}</p>
     <div class="imit-word">${esc(imit.word)}</div>
     ${imit.myRecorded ? '<div class="done" style="text-align:center">✅ Ton imitation est envoyée, tu peux la refaire avant la fin du temps.</div>' : ''}
@@ -1669,7 +1730,7 @@ function renderImitListen() {
     <div class="imit-grid">${entries.map(e => `
       <div class="imit-card" data-player="${e.playerId}">
         ${imitAvatarHtml(e)}
-        <div class="imit-name">${esc(e.name)}${e.playerId === state.meId ? ' (toi)' : ''}</div>
+        <div class="imit-name">${nameHtml(e.name, e.playerId)}${e.playerId === state.meId ? ' (toi)' : ''}</div>
         ${e.audio ? `<audio class="imit-audio" data-player="${e.playerId}" preload="auto" src="${e.audio}"></audio>`
           : e.fallbackText ? `<p class="hint">🎭 ${esc(e.fallbackText)}</p>`
           : '<p class="hint">Pas d’imitation envoyée</p>'}
@@ -1679,7 +1740,7 @@ function renderImitListen() {
       </div>`).join('')}</div>
     <p class="hint" style="text-align:center">Pas de chrono pour voter, prenez votre temps. Le round suivant démarre quand tout le monde a voté, ou quand l’hôte appuie sur le bouton.</p>
     <p class="hint" style="text-align:center" id="imitVoteStatus"></p>
-    <p class="hint" style="text-align:center">Classement en cours : ${(imit.ranking || []).map(r => `${esc(r.name)} ${r.points} pts`).join(' · ')}</p>
+    <p class="hint" style="text-align:center">Classement en cours : ${(imit.ranking || []).map(r => `${nameHtml(r.name, r.id)} ${r.points} pts`).join(' · ')}</p>
     ${hostNext(imit.round >= imit.totalRounds ? '🏆 Voir le classement final' : `➡️ Round ${imit.round + 1} sur ${imit.totalRounds}`)}`);
   updateImitVoteUI();
   const soundOn = document.getElementById('imitSoundOn');
@@ -1716,11 +1777,11 @@ function renderImitFinal() {
     <p class="hint" style="text-align:center">${imit.totalRounds || 20} rounds d’imitation, 100 points par vote reçu.</p>
     ${(imit.ranking || []).map((r, i) => `<div class="rank-row">
       <span>${medals[i] || (i + 1) + '.'}</span>${imitAvatarHtml(r)}
-      <span>${esc(r.name)}${r.id === state.meId ? ' (toi)' : ''}</span>
+      <span>${nameHtml(r.name, r.id)}${r.id === state.meId ? ' (toi)' : ''}</span>
       <span class="rank-points">${r.points} pts</span>
     </div>`).join('')}
     ${imit.history && imit.history.length ? `<p class="hint">${imit.history.map(h =>
-      `Round ${h.round} : ${esc(h.word)}${h.wordByName ? ' (mot de ' + esc(h.wordByName) + ')' : ''}`).join('<br>')}</p>` : ''}
+      `Round ${h.round} : ${esc(h.word)}${h.wordByName ? ' (mot de ' + nameHtml(h.wordByName) + ')' : ''}`).join('<br>')}</p>` : ''}
     <div id="playersZone">${playersHtml(false)}</div>
     ${state.isHost
       ? '<button class="btn btn-green" id="again">🔁 Rejouer (retour au salon)</button>'
@@ -1736,7 +1797,7 @@ function renderImitFinal() {
 /* ---------- Démarrage ---------- */
 (async () => {
   if (me) {
-    try { state = (await api('getState')).state; startPolling(); render(true); return; }
+    try { state = (await api('getState')).state; startPolling(); render(true); syncSound67(true); return; }
     catch(e) { me = null; localStorage.removeItem('dd-me'); }
   }
   renderHome();
@@ -1744,12 +1805,12 @@ function renderImitFinal() {
 </script>
 <button id="soundBtn" style="position:fixed;right:14px;bottom:14px;z-index:99;border:none;border-radius:999px;padding:12px 16px;font-weight:800;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer">🔊 Son</button>
 <div id="soundMenu" style="display:none;position:fixed;right:14px;bottom:70px;z-index:99;background:#fff;border-radius:18px;padding:16px;width:250px;box-shadow:0 8px 30px rgba(0,0,0,.3);font-family:inherit">
-  <b>🎵 Musique</b>
+  <b>🎵 Musique</b> <span id="musicVolVal" style="font-weight:900;color:#6d28d9">70 %</span>
   <div style="display:flex;align-items:center;gap:8px;margin:8px 0 14px">
     <button id="musicMute" style="border:none;border-radius:10px;padding:8px 10px;cursor:pointer">🔊</button>
     <input id="musicVol" type="range" min="0" max="100" value="70" style="flex:1">
   </div>
-  <b>⏰ Effets</b>
+  <b>⏰ Effets</b> <span id="fxVolVal" style="font-weight:900;color:#6d28d9">80 %</span>
   <div style="display:flex;align-items:center;gap:8px;margin:8px 0 14px">
     <button id="fxMute" style="border:none;border-radius:10px;padding:8px 10px;cursor:pointer">🔊</button>
     <input id="fxVol" type="range" min="0" max="100" value="80" style="flex:1">
@@ -1807,6 +1868,8 @@ function renderImitFinal() {
     document.getElementById('fxMute').textContent = fxOn ? '🔊' : '🔇';
     document.getElementById('musicVol').value = Math.round(musicVol*100);
     document.getElementById('fxVol').value = Math.round(fxVol*100);
+    document.getElementById('musicVolVal').textContent = Math.round(musicVol*100) + ' %';
+    document.getElementById('fxVolVal').textContent = Math.round(fxVol*100) + ' %';
   }
   document.getElementById('soundBtn').onclick=function(){
     ensure();
@@ -1816,8 +1879,8 @@ function renderImitFinal() {
   };
   document.getElementById('musicMute').onclick=function(){ ensure(); musicOn=!musicOn; save(); refresh(); };
   document.getElementById('fxMute').onclick=function(){ ensure(); fxOn=!fxOn; save(); refresh(); };
-  document.getElementById('musicVol').oninput=function(){ musicVol=this.value/100; if(musicVol>0) musicOn=true; save(); refresh(); };
-  document.getElementById('fxVol').oninput=function(){ fxVol=this.value/100; if(fxVol>0) fxOn=true; save(); refresh(); };
+  document.getElementById('musicVol').oninput=function(){ musicVol=this.value/100; if(musicVol>0) musicOn=true; save(); refresh(); if(window.ddSoundChanged) window.ddSoundChanged(); };
+  document.getElementById('fxVol').oninput=function(){ fxVol=this.value/100; if(fxVol>0) fxOn=true; save(); refresh(); if(window.ddSoundChanged) window.ddSoundChanged(); };
   document.addEventListener('pointerdown',function(){ ensure(); });
 document.addEventListener('touchend',function(){ ensure(); });
   let lastTrack=null, musicTimer=null;
@@ -1959,6 +2022,7 @@ document.addEventListener('touchend',function(){ ensure(); });
   };
   if(navigator.mediaDevices && navigator.mediaDevices.addEventListener)
     navigator.mediaDevices.addEventListener('devicechange',function(){ refreshMics(false); });
+  window.ddSoundPercents=function(){ return [Math.round(musicVol*100), Math.round(fxVol*100)]; };
   window.ddRefreshMics=refreshMics;
   refreshMics(false);
 })();
